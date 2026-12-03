@@ -21,6 +21,11 @@
   table { width:100%; border-collapse:collapse; }
   th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; white-space:nowrap; }
   td.wrap { white-space:normal; }
+  .tok-preview { color:var(--mute); }
+  .tok-full { word-break:break-all; display:inline-block; max-width:640px; margin-top:4px; }
+  .copybtn { font:11px inherit; padding:2px 8px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--mute); cursor:pointer; margin-left:6px; vertical-align:middle; }
+  td.tokcell details { margin-top:2px; }
+  td.tokcell summary { cursor:pointer; color:var(--link); }
   th { color:var(--mute); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
   .pill { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px; font-weight:600; }
   .allow, .delivered, .approved { color:var(--ok); background:var(--okbg); }
@@ -45,11 +50,39 @@
 <script>
 const TABS = ['Audit log','Orders','Inventory','RMAs','Users & roles'];
 let tab = 'Audit log', state = null, audit = [];
+// render() rebuilds the table from scratch every poll, which would otherwise snap an open <details> shut
+// (its open/closed state lives in the DOM node this throws away). Track which rows are open by audit id and
+// re-apply it when rebuilding. 'toggle' does not bubble, so this listener uses the capture phase to catch it
+// via delegation instead of binding a fresh one to every row on every render.
+const openTokens = new Set();
+document.addEventListener('toggle', (e) => {
+  if (!(e.target instanceof HTMLElement) || !e.target.matches('details[data-audit-id]')) return;
+  const id = Number(e.target.dataset.auditId);
+  if (e.target.open) openTokens.add(id); else openTokens.delete(id);
+}, true);
+
+function copyToken(btn) {
+  navigator.clipboard.writeText(btn.dataset.token ?? '').then(() => {
+    const prev = btn.textContent;
+    btn.textContent = 'copied';
+    setTimeout(() => { btn.textContent = prev; }, 1200);
+  }).catch(() => { btn.textContent = 'copy failed'; });
+}
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pill = (v) => `<span class="pill ${esc(v)}">${esc(v)}</span>`;
 const fmt = (iso) => iso ? new Date(iso).toLocaleString() : '';
 const money = (n) => '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Short, fixed-width preview so the column stays a predictable size regardless of token length; copy is always
+// available without expanding anything, and the full value only renders once "show full token" is opened.
+function tokenCell(a) {
+  if (!a.accessToken) return '';
+  const t = a.accessToken;
+  const preview = t.length > 28 ? `${t.slice(0, 14)}…${t.slice(-8)}` : t;
+  return `<code class="tok-preview">${esc(preview)}</code>` +
+    `<button class="copybtn" type="button" data-token="${esc(t)}" onclick="copyToken(this)">copy</button>` +
+    `<details data-audit-id="${a.id}"${openTokens.has(a.id) ? ' open' : ''}><summary>show full token</summary><code class="tok-full">${esc(t)}</code></details>`;
+}
 
 function renderTabs() {
   const nav = document.getElementById('tabs');
@@ -62,8 +95,8 @@ function render() {
   if (!state) { v.textContent = 'Loading…'; return; }
   if (tab === 'Audit log') {
     v.innerHTML = `<p class="hint">Every agent call made through XAA-issued tokens. Okta controls which scopes an agent gets; this portal caps them further by the user's role.</p>
-    <table><tr><th>Time</th><th>Via</th><th>User</th><th>Role</th><th>Agent (client)</th><th>Tool</th><th>Scope</th><th>Decision</th><th>Reason</th><th>Args</th></tr>` +
-    ([...audit].reverse().map(a => `<tr><td>${fmt(a.ts)}</td><td>${esc(a.via)}</td><td>${esc(a.user)}</td><td>${esc(a.role)}</td><td><code>${esc(a.clientId)}</code></td><td><code>${esc(a.tool)}</code></td><td><code>${esc(a.scope)}</code></td><td>${pill(a.decision)}</td><td class="wrap">${esc(a.reason)}</td><td class="wrap"><code>${esc(a.args ? JSON.stringify(a.args) : '')}</code></td></tr>`).join('') || `<tr><td colspan="10" class="muted">No agent calls yet. Sign in to the agent app and ask it something.</td></tr>`) + `</table>`;
+    <table><tr><th>Time</th><th>Via</th><th>User</th><th>Role</th><th>Agent (client)</th><th>Tool</th><th>Scope</th><th>Decision</th><th>Reason</th><th>Args</th><th>Token</th></tr>` +
+    ([...audit].reverse().map(a => `<tr><td>${fmt(a.ts)}</td><td>${esc(a.via)}</td><td>${esc(a.user)}</td><td>${esc(a.role)}</td><td><code>${esc(a.clientId)}</code></td><td><code>${esc(a.tool)}</code></td><td><code>${esc(a.scope)}</code></td><td>${pill(a.decision)}</td><td class="wrap">${esc(a.reason)}</td><td class="wrap"><code>${esc(a.args ? JSON.stringify(a.args) : '')}</code></td><td class="tokcell wrap">${tokenCell(a)}</td></tr>`).join('') || `<tr><td colspan="11" class="muted">No agent calls yet. Sign in to the agent app and ask it something.</td></tr>`) + `</table>`;
   } else if (tab === 'Orders') {
     v.innerHTML = `<table><tr><th>Order</th><th>Account</th><th>Status</th><th>Channel</th><th>Placed</th><th>Delivered</th><th>Items</th><th>Total</th><th>Notes</th></tr>` +
     state.orders.map(o => `<tr><td><code>${esc(o.id)}</code></td><td>${esc(o.customer)}</td><td>${pill(o.status)}</td><td>${esc(o.channel)}</td><td>${fmt(o.placedAt)}</td><td>${fmt(o.deliveredAt)}</td><td class="wrap">${o.items.map(l=>`${esc(l.qty)}× ${esc(l.sku)}`).join(', ')}</td><td>${money(o.total)}</td><td class="wrap">${esc(o.notes.join('; '))}</td></tr>`).join('') + `</table>`;

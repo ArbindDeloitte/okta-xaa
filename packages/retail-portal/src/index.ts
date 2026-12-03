@@ -15,6 +15,9 @@ import { customers, inventory, orders, products, returns } from './data.js';
 const PORT = Number(env('PORTAL_PORT', '3001'));
 const RESOURCE = trimSlash(env('RETAIL_RESOURCE', `http://localhost:${PORT}`));
 const AUTH_ISSUER = trimSlash(env('RETAIL_AUTH_ISSUER', 'http://localhost:5001'));
+// Off by default: a bearer token is a live credential. When on, the admin console's audit log also shows the
+// raw token text for each call, not just its decoded claims. Never leave this on past a demo.
+const SHOW_TOKENS = env('PORTAL_CONSOLE_SHOW_TOKENS', 'false') === 'true';
 const jwks = createRemoteJWKSet(new URL(`${AUTH_ISSUER}/jwks.json`));
 
 // Optional second token source: an Okta custom authorization server that mints tokens through the OAuth 2.0
@@ -88,6 +91,7 @@ async function requireBearer(req: Request, res: Response, next: NextFunction) {
         jti: payload.jti,
         scope: Array.isArray(payload.scp) ? payload.scp.join(' ') : typeof payload.scp === 'string' ? payload.scp : '',
         // no role claim: Okta does not know our roles, so the portal applies PORTAL_USER_ROLES / the default itself
+        accessToken: SHOW_TOKENS ? m[1] : undefined,
       });
       return next();
     }
@@ -104,6 +108,7 @@ async function requireBearer(req: Request, res: Response, next: NextFunction) {
       jti: payload.jti,
       scope: typeof payload.scope === 'string' ? payload.scope : '',
       role: payload.role, // set by the auth server (PORTAL_USER_ROLES entry or the default)
+      accessToken: SHOW_TOKENS ? m[1] : undefined,
     });
     next();
   } catch (e) {

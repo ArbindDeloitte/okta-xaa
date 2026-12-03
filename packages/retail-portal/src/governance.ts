@@ -36,6 +36,8 @@ export type Principal = {
   /** tokenScopes ∩ role scopes (what the portal actually allows). */
   effectiveScopes: Scope[];
   label: string;
+  /** The raw bearer token this call presented (a live credential). Only ever set when SHOW_TOKENS is on. */
+  accessToken?: string;
 };
 
 // ---- user -> role mapping (shared with the auth server; see packages/shared/roles.ts) ----------
@@ -72,6 +74,7 @@ export function buildPrincipal(claims: {
   jti?: string;
   scope?: string;
   role?: unknown;
+  accessToken?: string;
 }): Principal {
   const user = resolveUser(claims.sub, claims.email, isRole(claims.role) ? claims.role : undefined);
   const tokenScopes = parseScopes(claims.scope);
@@ -86,6 +89,7 @@ export function buildPrincipal(claims: {
     tokenScopes,
     effectiveScopes: tokenScopes.filter((s) => roleScopes.has(s)),
     label: claims.email ?? claims.sub,
+    accessToken: claims.accessToken,
   };
 }
 
@@ -105,6 +109,8 @@ export type AuditEntry = {
   reason?: string;
   args?: unknown;
   ms?: number;
+  /** The raw bearer token this call presented (a live credential). Only ever set when SHOW_TOKENS is on. */
+  accessToken?: string;
 };
 
 const audit: AuditEntry[] = [];
