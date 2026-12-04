@@ -136,7 +136,11 @@ app.post(MCP_PATH, requireBearer, express.json(), async (req, res) => {
     });
   }
 
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  // enableJsonResponse: respond with plain application/json instead of SSE framing for non-streaming calls.
+  // Existing clients (StreamableHTTPClientTransport in agent/aws-chatbot/xaa-probe/agent-kong) handle either
+  // format transparently per the MCP spec -- this is only needed because Kong's AI Gateway passthrough mode
+  // rejects the SSE-framed response as "an invalid response from the upstream server".
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on('close', () => {
     transport.close();
     server.close();
@@ -207,8 +211,8 @@ async function selfCheck() {
 const server = app.listen(PORT, () => {
   void selfCheck();
   console.log(`Retail Portal (resource server + MCP) on ${RESOURCE}`);
-  console.log(`  MCP endpoint : ${RESOURCE}/mcp`);
-  console.log(`  Console      : ${RESOURCE}/`);
+  console.log(`  MCP endpoint : ${new URL(RESOURCE).origin}${MCP_PATH}`);
+  console.log(`  Console      : ${new URL(RESOURCE).origin}/`);
   console.log(`  Trusts AS    : ${AUTH_ISSUER}`);
   for (const iss of OBO_ISSUERS) console.log(`  Also trusts  : ${iss} (Okta tokens, audience ${OBO_AUDIENCE})`);
 });

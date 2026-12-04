@@ -1,0 +1,15 @@
+{
+  "retail": {
+    "blocked_agents": [],
+    "tool_scopes": {
+      "search_products": "products:read",
+      "check_inventory": "inventory:read",
+      "list_orders": "orders:read",
+      "get_order": "orders:read",
+      "get_customer": "customers:read",
+      "cancel_order": "orders:write",
+      "create_return": "returns:write",
+      "list_returns": "returns:read"
+    }
+  }
+}

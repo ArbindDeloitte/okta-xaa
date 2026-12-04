@@ -11,7 +11,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "start": "concurrently -k -n agent,obo,bridge,hr,auth,portal,probe,awschatbot -c cyan,blue,yellow,red,magenta,green,white,gray \"npm:dev:agent\" \"npm:dev:agent-obo\" \"npm:dev:agent-bridge\" \"npm:dev:agent-hr\" \"npm:dev:auth\" \"npm:dev:portal\" \"npm:dev:xaa-probe\" \"npm:dev:aws-chatbot\"",
+    "start": "concurrently -k -n agent,obo,bridge,hr,auth,portal,probe,awschatbot,agentkong -c cyan,blue,yellow,red,magenta,green,white,gray,blackBright \"npm:dev:agent\" \"npm:dev:agent-obo\" \"npm:dev:agent-bridge\" \"npm:dev:agent-hr\" \"npm:dev:auth\" \"npm:dev:portal\" \"npm:dev:xaa-probe\" \"npm:dev:aws-chatbot\" \"npm:dev:agent-kong\"",
     "dev:agent": "npm run dev -w @xaa/agent",
     "dev:agent-limited": "npm run dev:limited -w @xaa/agent",
     "start:both": "concurrently -k -n agent,limited,auth,portal -c cyan,yellow,magenta,green \"npm:dev:agent\" \"npm:dev:agent-limited\" \"npm:dev:auth\" \"npm:dev:portal\"",
@@ -22,7 +22,7 @@
     "dev:portal": "npm run dev -w @xaa/retail-portal",
     "gen:key": "tsx scripts/gen-agent-key.ts",
     "show:key": "tsx scripts/gen-agent-key.ts --public",
-    "typecheck": "tsc -p packages/agent --noEmit && tsc -p packages/agent-obo --noEmit && tsc -p packages/agent-bridge --noEmit && tsc -p packages/agent-hr --noEmit && tsc -p packages/retail-auth --noEmit && tsc -p packages/retail-portal --noEmit && tsc -p packages/xaa-probe --noEmit && tsc -p packages/aws-chatbot --noEmit",
+    "typecheck": "tsc -p packages/agent --noEmit && tsc -p packages/agent-obo --noEmit && tsc -p packages/agent-bridge --noEmit && tsc -p packages/agent-hr --noEmit && tsc -p packages/retail-auth --noEmit && tsc -p packages/retail-portal --noEmit && tsc -p packages/xaa-probe --noEmit && tsc -p packages/aws-chatbot --noEmit && tsc -p packages/agent-kong --noEmit",
     "check:env": "tsx scripts/check-env.ts",
     "check:aws": "tsx scripts/aws-check.ts",
     "list:models": "tsx scripts/list-models.ts",
@@ -36,7 +36,8 @@
     "dev:agent-hr": "npm run dev -w @xaa/agent-hr",
     "test:a2a": "tsx scripts/e2e-a2a.ts",
     "dev:xaa-probe": "npm run dev -w @xaa/xaa-probe",
-    "dev:aws-chatbot": "npm run dev -w @xaa/aws-chatbot"
+    "dev:aws-chatbot": "npm run dev -w @xaa/aws-chatbot",
+    "dev:agent-kong": "npm run dev -w @xaa/agent-kong"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",

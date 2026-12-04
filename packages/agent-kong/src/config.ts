@@ -1,0 +1,104 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { env, trimSlash } from './env.js';
+
+// AWS's own name for a Bedrock API key; treat it as BEDROCK_API_KEY so either spelling works.
+if (!process.env.BEDROCK_API_KEY?.trim() && process.env.AWS_BEARER_TOKEN_BEDROCK?.trim()) {
+  process.env.BEDROCK_API_KEY = process.env.AWS_BEARER_TOKEN_BEDROCK.trim();
+}
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+const port = Number(env('AGENT_KONG_PORT', '3700'));
+
+// Optional: send this app's LLM calls through the Kong AI Gateway (which holds the real Bedrock key) instead of
+// straight to Bedrock. The Anthropic SDK reads these two variables when its client is first created, so they are set
+// here, at import time. Empty AGENT_KONG_LLM_BASE_URL = unchanged (direct to ANTHROPIC_BASE_URL / Bedrock).
+const llmBaseUrl = trimSlash(env('AGENT_KONG_LLM_BASE_URL', ''));
+if (llmBaseUrl) {
+  process.env.ANTHROPIC_BASE_URL = llmBaseUrl;
+  process.env.ANTHROPIC_API_KEY = env('AGENT_KONG_LLM_API_KEY', 'held-by-the-kong-gateway');
+}
+
+// Same Okta identity as packages/agent (the Ops Agent): this app performs the IDENTICAL Direct XAA
+// exchange (AGENT_CLIENT_ID, same signing key, same Retail authorization server). The only difference
+// from the Ops Agent is the very last step -- the actual MCP tool call goes through Kong Gateway
+// instead of straight to the Retail Portal. Add this app's own /callback as an extra Sign-in redirect
+// URI on that SAME Okta app (its client id is AGENT_CLIENT_ID below).
+const authMethod = env('AGENT_AUTH_METHOD', 'private_key_jwt');
+if (authMethod !== 'client_secret' && authMethod !== 'private_key_jwt') {
+  throw new Error('AGENT_AUTH_METHOD must be "client_secret" or "private_key_jwt"');
+}
+
+function loadPrivateJwk(): (JsonWebKey & { kid?: string }) | undefined {
+  if (authMethod !== 'private_key_jwt') return undefined;
+  const file = path.resolve(repoRoot, env('AGENT_PRIVATE_KEY_FILE', '.keys/agent-private.jwk.json'));
+  if (!fs.existsSync(file)) {
+    throw new Error(`AGENT_AUTH_METHOD=private_key_jwt but ${file} does not exist. Run "npm run gen:key".`);
+  }
+  const jwk = JSON.parse(fs.readFileSync(file, 'utf8')) as JsonWebKey & { kid?: string };
+  const kidOverride = process.env.AGENT_KEY_ID?.trim();
+  if (kidOverride) jwk.kid = kidOverride;
+  return jwk;
+}
+
+export const cfg = {
+  agentName: env('AGENT_KONG_NAME', 'Ops Agent (via Kong)'),
+  port,
+  baseUrl: trimSlash(env('AGENT_KONG_BASE_URL', `http://localhost:${port}`)),
+  sessionSecret: env('SESSION_SECRET', 'dev-only-change-me'),
+
+  okta: {
+    issuer: trimSlash(env('OKTA_ISSUER')),
+    clientId: env('AGENT_CLIENT_ID'),
+    clientSecret: authMethod === 'client_secret' ? env('AGENT_CLIENT_SECRET') : undefined,
+    authMethod: authMethod as 'client_secret' | 'private_key_jwt',
+    privateJwk: loadPrivateJwk(),
+    sendResource: env('XAA_SEND_RESOURCE', 'true') === 'true',
+    subjectToken: ((): 'refresh_token' | 'id_token' => {
+      const v = env('XAA_SUBJECT_TOKEN', 'refresh_token');
+      if (v !== 'refresh_token' && v !== 'id_token') throw new Error('XAA_SUBJECT_TOKEN must be "refresh_token" or "id_token"');
+      return v;
+    })(),
+  },
+
+  // The XAA target is still the Retail authorization server / Retail Portal -- unchanged from packages/agent.
+  // This is what the ID-JAG audience and the minted access token's `aud` claim are about, regardless of which
+  // URL the MCP call itself is actually sent to (see `kong` below).
+  retail: {
+    // AGENT_KONG_RETAIL_* let this app target the deployed retail-auth/portal (EC2) while the shared RETAIL_* values
+    // keep pointing at whatever the other local apps use. On EC2 itself leave them unset.
+    authIssuer: trimSlash(env('AGENT_KONG_RETAIL_AUTH_ISSUER', env('RETAIL_AUTH_ISSUER', 'http://localhost:5001'))),
+    resource: trimSlash(env('AGENT_KONG_RETAIL_RESOURCE', env('RETAIL_RESOURCE', 'http://localhost:3001'))),
+    clientId: env('RETAIL_AGENT_CLIENT_ID', 'agent-at-retail'),
+    clientSecret: env('RETAIL_AGENT_CLIENT_SECRET', 'change-me-retail-secret'),
+    // AGENT_KONG_SCOPES narrows what THIS app asks Okta for (e.g. "orders:read products:read" to demo Kong/OPA denying
+    // cancel_order) without touching the Ops Agent, which keeps using RETAIL_SCOPES.
+    scopes: env(
+      'AGENT_KONG_SCOPES',
+      env('RETAIL_SCOPES', 'products:read inventory:read orders:read customers:read orders:write returns:read returns:write'),
+    )
+      .split(/\s+/)
+      .filter(Boolean),
+  },
+
+  // Where the MCP tool call itself is actually sent: Kong Gateway's passthrough route for the Retail Portal
+  // MCP server (an "AI MCP Server" entity in Konnect, upstream = the same retail-portal /mcp). Kong validates
+  // the access token (an OpenID Connect auth strategy, issuer = RETAIL_AUTH_ISSUER -- the same issuer the
+  // token's own `iss` claim carries) and applies tool-level authorization (scope-based ACL / OPA) before
+  // forwarding. retail-portal itself is unchanged and unaware Kong is in front of it.
+  kong: {
+    mcpUrl: trimSlash(env('KONG_RETAIL_MCP_URL', '')),
+  },
+
+  llm: {
+    viaKong: llmBaseUrl,
+    // Behind Kong the model field must be the model's ALIAS in Kong (e.g. claude-haiku), not the Bedrock model id.
+    model: llmBaseUrl
+      ? env('AGENT_KONG_LLM_MODEL', 'claude-haiku')
+      : env('AGENT_MODEL_ID', env('ANTHROPIC_MODEL', 'claude-opus-5-5')),
+    configured: Boolean(process.env.ANTHROPIC_API_KEY?.trim() || process.env.ANTHROPIC_AUTH_TOKEN?.trim() || process.env.BEDROCK_API_KEY?.trim()),
+    maxToolRounds: Number(env('AGENT_KONG_MAX_TOOL_ROUNDS', '8')),
+  },
+};

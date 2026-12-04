@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ops Agent · via Kong</title>
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --surface: #fff;
+    --border: #e4e7ec;
+    --text: #1b2430;
+    --muted: #667085;
+    --accent: #01a982;
+    --accent-dark: #00755a;
+    --user-bubble: #e1f5ee;
+    --user-text: #1b2430;
+    --bot-bubble: #f2f4f7;
+    --bot-text: #1b2430;
+    --danger: #b42318;
+    --success: #067647;
+    --kong: #1a2332;
+    --sidebar-w: 280px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f141b;
+      --surface: #171e27;
+      --border: #2a3441;
+      --text: #e7ecf3;
+      --muted: #98a2b3;
+      --accent: #2fd3a7;
+      --accent-dark: #4fe0b8;
+      --user-bubble: #143329;
+      --user-text: #e7ecf3;
+      --bot-bubble: #1f2833;
+      --bot-text: #e7ecf3;
+      --kong: #0b2540;
+    }
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font: 14px/1.5 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; overflow: hidden; }
+
+  /* ── Sidebar ── */
+  #sidebar {
+    width: var(--sidebar-w);
+    min-width: var(--sidebar-w);
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .sidebar-header {
+    padding: 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .hpe-badge {
+    background: var(--accent);
+    color: #fff;
+    font-weight: 700;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    letter-spacing: .04em;
+  }
+  .kong-badge {
+    background: var(--kong);
+    color: #fff;
+    font-weight: 700;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    letter-spacing: .04em;
+  }
+  .sidebar-title { font-weight: 600; font-size: 13.5px; }
+  .sidebar-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+
+  .panel { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; flex-shrink: 0; }
+  .panel-head {
+    padding: 8px 12px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    color: var(--muted);
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .panel-body { padding: 10px 12px; font-size: 13px; }
+
+  #user-info .label { color: var(--muted); font-size: 12px; }
+  #user-info .value { font-weight: 500; word-break: break-all; }
+
+  #route-info .value { font-weight: 500; word-break: break-all; font-family: 'JetBrains Mono', monospace; font-size: 11.5px; }
+  #route-info .missing { color: var(--danger); font-family: inherit; font-size: 12px; }
+
+  #connect-btn {
+    display: block;
+    width: 100%;
+    padding: 9px;
+    background: var(--accent);
+    color: #fff;
+    font: 600 13px system-ui, sans-serif;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background .15s;
+  }
+  #connect-btn:hover { background: var(--accent-dark); }
+  #connect-btn:disabled { opacity: .55; cursor: default; }
+
+  #trace-body { max-height: 320px; overflow-y: auto; overscroll-behavior: contain; }
+  .trace-step:last-child { margin-bottom: 0; }
+  .trace-step {
+    padding: 7px 10px;
+    border-radius: 6px;
+    border-left: 3px solid;
+    margin-bottom: 6px;
+    font-size: 12px;
+  }
+  .trace-step.ok { border-color: var(--success); background: rgba(6,118,71,.1); }
+  .trace-step.error { border-color: var(--danger); background: rgba(180,35,24,.1); }
+  .trace-step.skipped { border-color: var(--border); background: var(--surface); }
+  .trace-step .step-title { font-weight: 600; margin-bottom: 2px; }
+  .trace-step .step-detail { color: var(--muted); line-height: 1.4; }
+  .trace-step .step-ms { color: var(--muted); font-size: 11px; float: right; }
+  details.trace-data summary { cursor: pointer; color: var(--muted); font-size: 11px; margin-top: 4px; }
+  details.trace-data pre { font-size: 10.5px; white-space: pre-wrap; word-break: break-all; padding: 6px; background: var(--surface); border-radius: 4px; margin-top: 4px; max-height: 200px; overflow-y: auto; }
+
+  #tools-list { list-style: none; display: flex; flex-direction: column; gap: 4px; }
+  #tools-list li { font-size: 12px; padding: 4px 6px; border-radius: 4px; background: var(--surface); border: 1px solid var(--border); }
+  #tools-list li .tool-name { font-weight: 600; font-family: 'JetBrains Mono', monospace; }
+  #tools-list li .tool-desc { color: var(--muted); font-size: 11px; margin-top: 1px; }
+  .tools-empty { font-size: 12px; color: var(--muted); font-style: italic; }
+
+  #chat-area { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+
+  #chat-top {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  #chat-title { font-weight: 600; font-size: 14px; }
+  #model-badge { font-size: 11px; color: var(--muted); }
+  #reset-btn {
+    font: inherit;
+    font-size: 12px;
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  #reset-btn:hover { color: var(--text); }
+
+  #messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+
+  .msg { display: flex; gap: 8px; max-width: 85%; }
+  .msg.user { align-self: flex-end; flex-direction: row-reverse; }
+  .msg.assistant { align-self: flex-start; }
+
+  .bubble {
+    padding: 10px 14px;
+    border-radius: 12px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .msg.user .bubble { background: var(--user-bubble); color: var(--user-text); border-bottom-right-radius: 4px; }
+  .msg.assistant .bubble { background: var(--bot-bubble); color: var(--bot-text); border-bottom-left-radius: 4px; }
+
+  .msg-avatar {
+    width: 28px; height: 28px;
+    border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 700; flex-shrink: 0; margin-top: 2px;
+  }
+  .msg.user .msg-avatar { background: var(--accent); color: #fff; }
+  .msg.assistant .msg-avatar { background: var(--border); color: var(--muted); }
+
+  .tool-calls { margin-top: 6px; }
+  details.tool-call { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; margin-bottom: 4px; }
+  details.tool-call summary {
+    cursor: pointer;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+  }
+  details.tool-call summary::before { content: "▶"; font-size: 9px; }
+  details.tool-call[open] summary::before { content: "▼"; }
+  details.tool-call summary .tc-name { font-family: monospace; color: var(--accent-dark); }
+  details.tool-call summary .tc-ms { margin-left: auto; font-size: 11px; }
+  details.tool-call summary .tc-err { color: var(--danger); }
+  .tool-call-body { padding: 6px 10px 8px; border-top: 1px solid var(--border); }
+  .tool-call-body pre { font-size: 11px; white-space: pre-wrap; word-break: break-all; }
+  .tc-label { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 2px; }
+
+  .typing { display: flex; gap: 4px; align-items: center; padding: 10px 14px; }
+  .typing span { width: 7px; height: 7px; background: var(--muted); border-radius: 50%; animation: bounce .9s infinite; }
+  .typing span:nth-child(2) { animation-delay: .15s; }
+  .typing span:nth-child(3) { animation-delay: .30s; }
+  @keyframes bounce { 0%,80%,100%{transform:translateY(0)} 40%{transform:translateY(-6px)} }
+
+  #prompts {
+    padding: 10px 16px 0;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  #prompts .prompts-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-right: 2px; }
+  .prompt-chip {
+    font: inherit;
+    font-size: 12px;
+    padding: 5px 11px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg);
+    color: var(--text);
+    cursor: pointer;
+    transition: border-color .15s, color .15s;
+  }
+  .prompt-chip:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-dark); }
+  .prompt-chip:disabled { opacity: .5; cursor: default; }
+  #prompts + #input-area { border-top: none; }
+
+  #input-area {
+    padding: 12px 16px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    display: flex;
+    gap: 10px;
+    align-items: flex-end;
+  }
+  #msg-input {
+    flex: 1;
+    resize: none;
+    font: inherit;
+    font-size: 14px;
+    padding: 9px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--text);
+    max-height: 120px;
+    overflow-y: auto;
+    outline: none;
+  }
+  #msg-input:focus { border-color: var(--accent); }
+  #send-btn {
+    padding: 9px 16px;
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    font: 600 13px system-ui, sans-serif;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  #send-btn:disabled { opacity: .55; cursor: default; }
+  #send-btn:hover:not(:disabled) { background: var(--accent-dark); }
+
+  #auth-screen { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+  .auth-box { max-width: 380px; }
+  .auth-box h1 { font-size: 22px; margin-bottom: 8px; }
+  .auth-box p { color: var(--muted); margin-bottom: 20px; }
+  .btn-primary { display: inline-block; padding: 10px 24px; background: var(--accent); color: #fff; font: 600 14px system-ui; text-decoration: none; border-radius: 8px; }
+  .btn-primary:hover { background: var(--accent-dark); }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 4px; }
+  .status-dot.connected { background: var(--success); }
+  .status-dot.disconnected { background: var(--border); }
+  .status-dot.error { background: var(--danger); }
+
+  #status-line { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; padding: 4px 0 2px; }
+
+  @media (max-width: 640px) {
+    #sidebar { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<aside id="sidebar">
+  <div class="sidebar-header">
+    <span class="hpe-badge">HPE</span>
+    <span class="kong-badge">KONG</span>
+    <span class="sidebar-title">Ops Agent</span>
+  </div>
+  <div class="sidebar-body">
+
+    <div class="panel" id="user-panel">
+      <div class="panel-head">Signed in as</div>
+      <div class="panel-body" id="user-info">
+        <div class="label">Email</div>
+        <div class="value" id="user-email">—</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">MCP call routed via</div>
+      <div class="panel-body" id="route-info">—</div>
+    </div>
+
+    <div>
+      <button id="connect-btn">Run Direct XAA</button>
+      <div id="status-line"><span class="status-dot disconnected" id="status-dot"></span><span id="status-text">Not connected</span></div>
+    </div>
+
+    <div class="panel" id="trace-panel" style="display:none">
+      <div class="panel-head">XAA Token Exchange</div>
+      <div class="panel-body" id="trace-body"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">Tools Kong exposes to this token</div>
+      <div class="panel-body">
+        <ul id="tools-list"><li class="tools-empty">Connect to see tools</li></ul>
+      </div>
+    </div>
+
+  </div>
+</aside>
+
+<div id="auth-screen" style="display:none">
+  <div class="auth-box">
+    <div style="font-size:40px;margin-bottom:12px">🛡️</div>
+    <h1>Ops Agent · via Kong</h1>
+    <p>Sign in with your enterprise Okta account. The agent runs the same Direct Cross App Access exchange as the main Ops Agent, then sends the resulting token to the HPE Order Portal's MCP server through Kong Gateway.</p>
+    <a class="btn-primary" href="/login">Sign in with Okta</a>
+  </div>
+</div>
+
+<div id="chat-area">
+  <div id="chat-top">
+    <div>
+      <div id="chat-title">HPE Order Ops (via Kong)</div>
+      <div id="model-badge">Model: loading…</div>
+    </div>
+    <button id="reset-btn" title="Clear chat history">Clear chat</button>
+  </div>
+  <div id="messages">
+    <div class="msg assistant">
+      <div class="msg-avatar">🤖</div>
+      <div class="bubble">Hello! Click <strong>Run Direct XAA</strong> in the sidebar to get a Retail Portal access token, then ask me about orders, stock, or RMAs. This call goes through Kong Gateway, which checks the token and decides which tools it may use.</div>
+    </div>
+  </div>
+  <div id="prompts">
+    <span class="prompts-label">Try</span>
+    <button class="prompt-chip" disabled data-prompt="Which orders are still processing?">Which orders are still processing?</button>
+    <button class="prompt-chip" disabled data-prompt="Do we have HPE-1001 (ProLiant DL380 Gen11) in stock in Singapore?">Stock check: HPE-1001</button>
+    <button class="prompt-chip" disabled data-prompt="Show me the details for order SO-10001">Order details: SO-10001</button>
+    <button class="prompt-chip" disabled data-prompt="Start an RMA for 1 Aruba Instant On AP25 access point on SO-10001, wrong model ordered">File an RMA on SO-10001</button>
+    <button class="prompt-chip" disabled data-prompt="Cancel order SO-10005, the account changed their requirements">Cancel order SO-10005</button>
+  </div>
+  <div id="input-area">
+    <textarea id="msg-input" rows="1" placeholder="Ask about orders, stock, RMAs…" disabled></textarea>
+    <button id="send-btn" disabled>Send</button>
+  </div>
+</div>
+
+<script>
+const esc = s => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+let connected = false;
+
+async function boot() {
+  let me;
+  try { me = await (await fetch('/api/me')).json(); } catch { showAuthScreen(); return; }
+  if (!me.authenticated) { showAuthScreen(); return; }
+
+  document.getElementById('auth-screen').style.display = 'none';
+  document.getElementById('chat-area').style.display = 'flex';
+  document.getElementById('sidebar').style.display = 'flex';
+  document.getElementById('user-email').textContent = me.user?.email || me.user?.name || me.user?.sub || '—';
+  document.getElementById('model-badge').textContent = `Model: ${me.model || 'claude'}`;
+  renderRoute(me.kongMcpUrl);
+
+  if (me.retail) {
+    setConnected(me.retail.scope || []);
+    if (me.tools?.length) renderTools(me.tools);
+  }
+
+  document.getElementById('reset-btn').onclick = async () => {
+    await fetch('/api/chat/reset', { method: 'POST' });
+    document.getElementById('messages').innerHTML = `
+      <div class="msg assistant">
+        <div class="msg-avatar">🤖</div>
+        <div class="bubble">Chat cleared. What would you like to know?</div>
+      </div>`;
+  };
+
+  document.getElementById('connect-btn').onclick = connectXaa;
+  document.getElementById('send-btn').onclick = sendMessage;
+  document.querySelectorAll('.prompt-chip').forEach(chip => {
+    chip.onclick = () => {
+      document.getElementById('msg-input').value = chip.dataset.prompt;
+      sendMessage();
+    };
+  });
+  document.getElementById('msg-input').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+  });
+  autoResize(document.getElementById('msg-input'));
+}
+
+function showAuthScreen() {
+  document.getElementById('auth-screen').style.display = 'flex';
+  document.getElementById('chat-area').style.display = 'none';
+  document.getElementById('sidebar').style.display = 'none';
+}
+
+function renderRoute(url) {
+  const el = document.getElementById('route-info');
+  el.innerHTML = url ? `<span class="value">${esc(url)}</span>` : '<span class="missing">KONG_RETAIL_MCP_URL not set — see server console</span>';
+}
+
+async function connectXaa() {
+  const btn = document.getElementById('connect-btn');
+  btn.disabled = true;
+  btn.textContent = 'Connecting…';
+  setStatus('connecting', 'Connecting…');
+
+  try {
+    const r = await fetch('/api/xaa/connect', { method: 'POST' });
+    const data = await r.json();
+    renderTrace(data.trace || []);
+    if (r.ok) {
+      setConnected(data.scope || []);
+      renderTools(data.tools || []);
+      btn.textContent = '↻ Reconnect';
+    } else {
+      setStatus('error', data.message || 'Connection failed');
+      btn.textContent = 'Retry';
+      addSystemMsg(`Failed to connect: ${data.message || 'Unknown error'}`, true);
+    }
+  } catch (e) {
+    setStatus('error', 'Network error');
+    btn.textContent = 'Retry';
+  }
+  btn.disabled = false;
+}
+
+function setConnected(scope) {
+  connected = true;
+  document.getElementById('msg-input').disabled = false;
+  document.getElementById('send-btn').disabled = false;
+  setChipsDisabled(false);
+  setStatus('connected', `Connected · ${scope.length ? scope.join(', ') : 'scopes: (any)'}`);
+}
+
+function setChipsDisabled(disabled) {
+  document.querySelectorAll('.prompt-chip').forEach(c => { c.disabled = disabled; });
+}
+
+function setStatus(state, text) {
+  const dot = document.getElementById('status-dot');
+  dot.className = `status-dot ${state === 'connected' ? 'connected' : state === 'error' ? 'error' : 'disconnected'}`;
+  document.getElementById('status-text').textContent = text;
+}
+
+function renderTrace(steps) {
+  const panel = document.getElementById('trace-panel');
+  const body = document.getElementById('trace-body');
+  panel.style.display = '';
+  body.innerHTML = steps.map(s => {
+    const ms = s.ms !== undefined ? `<span class="step-ms">${s.ms}ms</span>` : '';
+    const data = s.data ? `<details class="trace-data"><summary>details</summary><pre>${esc(JSON.stringify(s.data, null, 2))}</pre></details>` : '';
+    return `<div class="trace-step ${s.status}">
+      <div class="step-title">${ms}Step ${s.step}: ${esc(s.title)}</div>
+      <div class="step-detail">${esc(s.detail || '')}</div>
+      ${data}
+    </div>`;
+  }).join('');
+}
+
+function renderTools(tools) {
+  const list = document.getElementById('tools-list');
+  if (!tools.length) {
+    list.innerHTML = '<li class="tools-empty">No tools returned — Kong\'s policy may be denying all tools to this token\'s scope</li>';
+    return;
+  }
+  list.innerHTML = tools.map(t => `
+    <li>
+      <div class="tool-name">${esc(t.name)}</div>
+      ${t.description ? `<div class="tool-desc">${esc(t.description.slice(0, 80))}${t.description.length > 80 ? '…' : ''}</div>` : ''}
+    </li>`).join('');
+}
+
+async function sendMessage() {
+  const input = document.getElementById('msg-input');
+  const message = input.value.trim();
+  if (!message || !connected) return;
+
+  input.value = '';
+  input.style.height = '';
+  document.getElementById('send-btn').disabled = true;
+  input.disabled = true;
+  setChipsDisabled(true);
+
+  addMessage('user', message);
+  const typingEl = addTyping();
+
+  try {
+    const r = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message }),
+    });
+    const data = await r.json();
+    typingEl.remove();
+    if (data.trace?.some(s => s.status !== 'skipped')) renderTrace(data.trace);
+
+    if (r.status === 401) {
+      connected = false;
+      setStatus('error', 'Session expired — reconnect');
+      addSystemMsg('Your session expired. Please reconnect or sign in again.', true);
+    } else if (!r.ok) {
+      addSystemMsg(data.message || 'Request failed', true);
+    } else {
+      addMessage('assistant', data.reply || '(no reply)', data.toolCalls || []);
+      if (data.scope) setStatus('connected', `Connected · ${data.scope.length ? data.scope.join(', ') : 'scopes: (any)'}`);
+    }
+  } catch (e) {
+    typingEl.remove();
+    addSystemMsg('Network error — please try again.', true);
+  }
+
+  document.getElementById('send-btn').disabled = !connected;
+  input.disabled = !connected;
+  setChipsDisabled(!connected);
+  if (!input.disabled) input.focus();
+}
+
+function addMessage(role, text, toolCalls = []) {
+  const msgs = document.getElementById('messages');
+  const div = document.createElement('div');
+  div.className = `msg ${role}`;
+  const avatar = role === 'user' ? '👤' : '🤖';
+  let tcHtml = '';
+  if (toolCalls.length) {
+    tcHtml = `<div class="tool-calls">${toolCalls.map(tc => `
+      <details class="tool-call">
+        <summary>
+          <span class="tc-name">${esc(tc.name)}</span>
+          ${tc.isError ? '<span class="tc-err">error</span>' : ''}
+          <span class="tc-ms">${tc.ms}ms</span>
+        </summary>
+        <div class="tool-call-body">
+          <div class="tc-label">Input</div>
+          <pre>${esc(JSON.stringify(tc.args, null, 2))}</pre>
+          <div class="tc-label" style="margin-top:6px">Result</div>
+          <pre>${esc(tc.result.slice(0, 2000))}${tc.result.length > 2000 ? '\n…(truncated)' : ''}</pre>
+        </div>
+      </details>`).join('')}</div>`;
+  }
+  div.innerHTML = `<div class="msg-avatar">${avatar}</div><div><div class="bubble">${esc(text)}</div>${tcHtml}</div>`;
+  msgs.appendChild(div);
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+function addTyping() {
+  const msgs = document.getElementById('messages');
+  const div = document.createElement('div');
+  div.className = 'msg assistant';
+  div.innerHTML = '<div class="msg-avatar">🤖</div><div class="bubble"><div class="typing"><span></span><span></span><span></span></div></div>';
+  msgs.appendChild(div);
+  msgs.scrollTop = msgs.scrollHeight;
+  return div;
+}
+
+function addSystemMsg(text, isError = false) {
+  const msgs = document.getElementById('messages');
+  const div = document.createElement('div');
+  div.style.cssText = `text-align:center;font-size:12px;color:${isError ? 'var(--danger)' : 'var(--muted)'};padding:4px 0`;
+  div.textContent = text;
+  msgs.appendChild(div);
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+function autoResize(el) {
+  el.addEventListener('input', () => {
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 120) + 'px';
+  });
+}
+
+boot();
+</script>
+</body>
+</html>
