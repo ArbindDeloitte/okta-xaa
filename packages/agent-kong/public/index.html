@@ -106,6 +106,8 @@
   .profile-opt input { margin-top: 3px; accent-color: var(--accent); }
   .profile-opt .p-name { font-weight: 600; font-size: 13px; }
   .profile-opt .p-scopes { font-size: 11px; color: var(--muted); font-family: 'JetBrains Mono', monospace; word-break: break-word; }
+  .profile-opt.disabled { opacity: .5; cursor: not-allowed; }
+  .profile-opt.disabled:hover { border-color: var(--border); }
   .profile-opt.readonly .p-name::after { content: "demo: Kong blocks writes"; margin-left: 6px; font: 600 9.5px system-ui; text-transform: uppercase; letter-spacing: .04em; color: var(--danger); }
   #reset-demo-btn { display: block; width: 100%; padding: 7px; background: var(--surface); color: var(--text); font: 600 12px system-ui, sans-serif; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
   #reset-demo-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-dark); }
@@ -443,6 +445,10 @@
       <div class="choice-label">Access for this session</div>
     </div>
 
+    <div class="profile-choice" id="as-choice">
+      <div class="choice-label">Authorization server (step 3)</div>
+    </div>
+
     <div>
       <button id="connect-btn">Run Direct XAA</button>
       <div id="status-line"><span class="status-dot disconnected" id="status-dot"></span><span id="status-text">Not connected</span></div>
@@ -587,13 +593,52 @@ function renderProfiles(list, current) {
   updateConnectLabel();
 }
 
+// Which authorization server step 3 of the exchange talks to: the custom one (Retail Auth, the default) or Okta's own custom
+// authorization server (the one packages/xaa-probe tests). Okta's is only offered when the server has its issuer configured.
+let authServers = [];
+let selectedAuthServer = 'retail';   // what the radio buttons say
+let connectedAuthServer = null;      // what the current token was issued by
+
+function renderAuthServers(list, current) {
+  authServers = list || [];
+  selectedAuthServer = current || 'retail';
+  const box = document.getElementById('as-choice');
+  box.querySelectorAll('.profile-opt').forEach(n => n.remove());
+  authServers.forEach(a => {
+    const label = document.createElement('label');
+    label.className = `profile-opt as-${a.id}${a.id === selectedAuthServer ? ' selected' : ''}${a.available ? '' : ' disabled'}`;
+    if (!a.available && a.reason) label.title = a.reason;
+    label.innerHTML = `<input type="radio" name="authserver" value="${esc(a.id)}"${a.id === selectedAuthServer ? ' checked' : ''}${a.available ? '' : ' disabled'}>
+      <span><span class="p-name">${esc(a.label)}</span><br><span class="p-scopes">${esc(a.detail || '')}</span></span>`;
+    label.querySelector('input').onchange = () => {
+      selectedAuthServer = a.id;
+      box.querySelectorAll('.profile-opt').forEach(n => n.classList.toggle('selected', n.querySelector('input').value === a.id));
+      if (a.mcpUrl !== undefined) renderRoute(a.mcpUrl); // the "MCP call routed via" panel shows where this choice sends its calls
+      updateConnectLabel();
+    };
+    box.appendChild(label);
+  });
+  updateConnectLabel();
+}
+
+/** "Switched to Read-only access via the Okta authorization server. New conversation." ("Full access" is already a whole phrase). */
+function switchedMessage(profileLabel, authServer) {
+  const access = /access$/i.test(profileLabel) ? profileLabel : `${profileLabel} access`;
+  return `Switched to ${access}${authServer === 'okta' ? ' via the Okta authorization server' : ''}. New conversation.`;
+}
+
+/** ' · via Okta AS' when the current token came from Okta's own authorization server, otherwise nothing (as before). */
+const connectedVia = () => (connectedAuthServer === 'okta' ? ' · via Okta AS' : '');
+
 function updateConnectLabel() {
   const btn = document.getElementById('connect-btn');
   if (btn.disabled) return;
   const label = (profiles.find(p => p.id === selectedProfile) || {}).label || '';
-  if (!connected) btn.textContent = 'Run Direct XAA';
-  else if (connectedProfile && connectedProfile !== selectedProfile) btn.textContent = `↻ Reconnect as ${label}`;
-  else btn.textContent = '↻ Reconnect';
+  if (!connected) { btn.textContent = 'Run Direct XAA'; return; }
+  const changes = [];
+  if (connectedProfile && connectedProfile !== selectedProfile) changes.push(label);
+  if (connectedAuthServer && connectedAuthServer !== selectedAuthServer) changes.push(selectedAuthServer === 'okta' ? 'Okta AS' : 'custom AS');
+  btn.textContent = changes.length ? `↻ Reconnect as ${changes.join(' · ')}` : '↻ Reconnect';
 }
 
 async function boot() {
@@ -608,9 +653,11 @@ async function boot() {
   document.getElementById('model-badge').textContent = `Model: ${me.model || 'claude'}`;
   renderRoute(me.kongMcpUrl);
   renderProfiles(me.profiles, me.profile);
+  renderAuthServers(me.authServers, me.authServer);
 
   if (me.retail) {
     connectedProfile = me.profile;
+    connectedAuthServer = me.authServer || 'retail';
     setConnected(me.retail.scope || []);
     if (me.tools?.length) renderTools(me.tools, me.lockedTools);
     // the panel with Step 1/2/3 must not depend on having clicked "Run Direct XAA" in THIS page view
@@ -721,7 +768,7 @@ async function runPreflight() {
   pfVerdict('', 'Checking…', 'Every check runs at once; the slowest is the Okta exchange.');
   let summary = null;
   try {
-    const r = await fetch('/api/preflight', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: selectedProfile }) });
+    const r = await fetch('/api/preflight', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: selectedProfile, authServer: selectedAuthServer }) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || `HTTP ${r.status}`);
     await pfReadEvents(r, (ev, d) => {
       if (ev === 'start') { pfChecks = d.checks; pf('pf-sub').textContent = `Access profile: ${d.profileLabel}`; pfRender(); }
@@ -743,7 +790,8 @@ async function runPreflight() {
       const me = await (await fetch('/api/me')).json();
       if (me.retail) {
         connectedProfile = me.profile;
-        if (summary.historyReset) { document.getElementById('messages').innerHTML = ''; addSystemMsg(`Switched to ${summary.profileLabel} access. New conversation.`); }
+        connectedAuthServer = me.authServer || 'retail';
+        if (summary.historyReset) { document.getElementById('messages').innerHTML = ''; addSystemMsg(switchedMessage(summary.profileLabel, summary.authServer)); }
         setConnected(me.retail.scope || []);
         renderTools(me.tools || [], me.lockedTools || []);
         if (me.trace && me.trace.length) renderTrace(me.trace); // the pre-flight check runs a real exchange: show its steps
@@ -939,15 +987,17 @@ async function connectXaa() {
     const r = await fetch('/api/xaa/connect', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profile: selectedProfile }),
+      body: JSON.stringify({ profile: selectedProfile, authServer: selectedAuthServer }),
     });
     const data = await r.json();
     renderTrace(data.trace || []);
     if (r.ok) {
       connectedProfile = data.profile;
+      connectedAuthServer = data.authServer || 'retail';
+      if (data.kongMcpUrl !== undefined) renderRoute(data.kongMcpUrl);
       if (data.historyReset) {
         document.getElementById('messages').innerHTML = '';
-        addSystemMsg(`Switched to ${data.profileLabel} access. New conversation.`);
+        addSystemMsg(switchedMessage(data.profileLabel, data.authServer));
       }
       setConnected(data.scope || []);
       renderTools(data.tools || [], data.lockedTools || []);
@@ -958,6 +1008,8 @@ async function connectXaa() {
       setStatus('error', data.message || 'Connection failed');
       btn.textContent = 'Retry';
       addSystemMsg(`Failed to connect: ${data.message || 'Unknown error'}`, true);
+      // the exchange may have succeeded even though the connection did not (e.g. Kong refused the token): keep the tokens in view
+      refreshTokens();
     }
   } catch (e) {
     setStatus('error', 'Network error');
@@ -996,7 +1048,7 @@ function setConnected(scope) {
   document.getElementById('msg-input').disabled = false;
   document.getElementById('send-btn').disabled = false;
   setChipsDisabled(false);
-  setStatus('connected', `Connected · ${scope.length ? scope.join(', ') : 'scopes: (any)'}`);
+  setStatus('connected', `Connected · ${scope.length ? scope.join(', ') : 'scopes: (any)'}${connectedVia()}`);
 }
 
 function setChipsDisabled(disabled) {
@@ -1116,7 +1168,7 @@ async function sendMessage() {
       addSystemMsg(data.message || 'Request failed', true);
     } else {
       addMessage('assistant', data.reply || '(no reply)', data.toolCalls || []);
-      if (data.scope) setStatus('connected', `Connected · ${data.scope.length ? data.scope.join(', ') : 'scopes: (any)'}`);
+      if (data.scope) setStatus('connected', `Connected · ${data.scope.length ? data.scope.join(', ') : 'scopes: (any)'}${connectedVia()}`);
     }
   } catch (e) {
     typingEl.remove();

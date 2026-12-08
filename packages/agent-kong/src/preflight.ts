@@ -15,6 +15,7 @@
 //   llm            the model answers through the gateway (a real one-token request).
 import { cfg } from './config.js';
 import type { RetailAccess } from './xaa.js';
+import { audienceOf } from './tokens.js';
 
 export type CheckId = 'okta' | 'okta-session' | 'exchange' | 'retail-auth' | 'portal' | 'kong' | 'kong-token' | 'opa' | 'kong-upstream' | 'llm';
 export type Status = 'pending' | 'running' | 'pass' | 'warn' | 'fail' | 'skip';
@@ -41,6 +42,10 @@ export type Deps = {
   getAccess: () => Promise<RetailAccess>;
   /** A real one-token request to the model through the same client the agent uses. */
   pingLlm: () => Promise<{ model: string }>;
+  /** The authorization server this session exchanges with (default: Retail Auth, as before). Okta's own server is checked via its metadata. */
+  authServer?: { kind: 'retail' | 'okta'; issuer: string };
+  /** Kong's MCP route for this session (default: KONG_RETAIL_MCP_URL) */
+  mcpUrl?: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
 };
@@ -139,7 +144,7 @@ export async function runPreflight(deps: Deps, onUpdate: (r: CheckResult) => voi
     }
   };
 
-  const mcpUrl = cfg.kong.mcpUrl;
+  const mcpUrl = deps.mcpUrl ?? cfg.kong.mcpUrl; // this session's Kong route (the Okta route when one is configured and chosen)
   const portalOrigin = new URL(cfg.retail.resource).origin;
   const resourcePath = new URL(cfg.retail.resource).pathname.replace(/\/+$/, '');
 
@@ -160,16 +165,29 @@ export async function runPreflight(deps: Deps, onUpdate: (r: CheckResult) => voi
         : { status: 'pass', ms: 0, detail: needs ? 'refresh token present' : 'using the ID token' });
     })(),
 
-    run('retail-auth', `${cfg.retail.authIssuer}/.well-known/oauth-authorization-server`, async () => {
-      const meta = await call(f, `${cfg.retail.authIssuer}/.well-known/oauth-authorization-server`, {}, timeout);
-      if (meta.status !== 200 || !json(meta.text)?.token_endpoint) {
-        return { status: 'fail', detail: `metadata: HTTP ${meta.status}`, hint: 'Is retail-auth running, and does RETAIL_AUTH_ISSUER match its public URL (auth.<host>)?' };
-      }
-      const keys = await call(f, `${cfg.retail.authIssuer}/jwks.json`, {}, timeout);
-      return keys.status === 200 && Array.isArray(json(keys.text)?.keys)
-        ? { status: 'pass', detail: `${hostOf(cfg.retail.authIssuer)}: metadata and ${json(keys.text).keys.length} signing key(s)` }
-        : { status: 'fail', detail: `signing keys: HTTP ${keys.status}`, hint: 'Kong validates tokens against this JWKS, so it must be reachable.' };
-    }),
+    (async () => {
+      // Which server is checked follows the session's choice: Retail Auth (default, exactly as before) or Okta's own custom server
+      const as = deps.authServer ?? { kind: 'retail' as const, issuer: cfg.retail.authIssuer };
+      const isOkta = as.kind === 'okta';
+      const metaUrl = `${as.issuer}/.well-known/oauth-authorization-server`;
+      if (isOkta) set('retail-auth', { group: 'Okta AS', name: 'Okta authorization server and its signing keys' });
+      await run('retail-auth', metaUrl, async () => {
+        const meta = await call(f, metaUrl, {}, timeout);
+        const metaJson = json(meta.text);
+        if (meta.status !== 200 || !metaJson?.token_endpoint) {
+          return {
+            status: 'fail', detail: `metadata: HTTP ${meta.status}`,
+            hint: isOkta ? 'Check the Okta authorization server issuer (AGENT_KONG_OKTA_AS_ISSUER or XAA_PROBE_TARGET_ISSUER).' : 'Is retail-auth running, and does RETAIL_AUTH_ISSUER match its public URL (auth.<host>)?',
+          };
+        }
+        // Okta publishes its keys at the metadata's jwks_uri; Retail Auth serves /jwks.json (kept as it was)
+        const keysUrl = isOkta ? String(metaJson.jwks_uri ?? `${as.issuer}/v1/keys`) : `${as.issuer}/jwks.json`;
+        const keys = await call(f, keysUrl, {}, timeout);
+        return keys.status === 200 && Array.isArray(json(keys.text)?.keys)
+          ? { status: 'pass', detail: `${hostOf(as.issuer)}: metadata and ${json(keys.text).keys.length} signing key(s)` }
+          : { status: 'fail', detail: `signing keys: HTTP ${keys.status}`, hint: 'Kong validates tokens against this JWKS, so it must be reachable.' };
+      });
+    })(),
 
     run('portal', `${portalOrigin}/.well-known/oauth-protected-resource${resourcePath}`, async () => {
       const r = await call(f, `${portalOrigin}/.well-known/oauth-protected-resource${resourcePath}`, {}, timeout);
@@ -232,6 +250,7 @@ export async function runPreflight(deps: Deps, onUpdate: (r: CheckResult) => voi
       return;
     }
     const token = access.accessToken;
+    const aud = audienceOf(access.claims); // what the strategy's "Audience required" has to equal
 
     // one denied call answers two questions: did Kong accept the token, and is OPA deciding?
     const probe = (async () => {
@@ -242,7 +261,11 @@ export async function runPreflight(deps: Deps, onUpdate: (r: CheckResult) => voi
         const r = await call(f, mcpUrl, { method: 'POST', headers: mcpHeaders(token), body: rpc('tools/call', { name: PROBE_TOOL, arguments: {} }) }, timeout);
         const ms = Date.now() - t0p;
         if (r.status === 401) {
-          set('kong-token', { status: 'fail', ms, detail: `Kong rejected the token (401): ${messageOf(r.text)}`, hint: 'Kong’s auth strategy refused a token the Retail auth server just issued. Check the strategy’s issuer, its required audience (the portal /mcp URL) and that Kong can fetch the JWKS.' });
+          set('kong-token', { status: 'fail', ms, detail: `Kong rejected the token (401): ${messageOf(r.text)}`, hint: deps.authServer?.kind === 'okta'
+            ? mcpUrl !== cfg.kong.mcpUrl
+              ? 'Kong refused the token Okta’s authorization server just issued, at the separate Okta MCP route (AGENT_KONG_OKTA_MCP_URL). Check that route’s auth strategy: its issuer must be Okta’s authorization server and its required audience must equal this token’s aud (decode the token in the Tokens panel).'
+              : 'Kong refused the token Okta’s authorization server just issued. The default route’s auth strategy trusts only the Retail Auth issuer: create a separate MCP server in Konnect whose strategy trusts Okta’s authorization server (issuer and audience) as an identity provider in Konnect, and set AGENT_KONG_OKTA_MCP_URL to its URL, or switch back to the custom authorization server.'
+            : 'Kong’s auth strategy refused a token the Retail auth server just issued. Check the strategy’s issuer, its required audience (the portal /mcp URL) and that Kong can fetch the JWKS.' });
           set('opa', { status: 'skip', ms, detail: 'Kong rejected the token before asking OPA' });
           return;
         }
@@ -251,7 +274,7 @@ export async function runPreflight(deps: Deps, onUpdate: (r: CheckResult) => voi
         if (r.status === 403 && /Refused by policy/i.test(r.text)) {
           set('opa', { status: 'pass', ms, detail: `policy answered: “${msg}”` });
         } else if (r.status === 403) {
-          set('opa', { status: 'warn', ms, detail: `refused, but not by the OPA policy: “${msg}”`, hint: 'Another Kong rule (for example a tool ACL) answered first. Remove it, or the OPA scope policy is not the one deciding.' });
+          set('opa', { status: 'warn', ms, detail: `refused, but not by the OPA policy: “${msg}”`, hint: `Kong answered 403, but not with the OPA policy’s own wording (“Refused by policy: …”), so a Kong rule answered first. Most likely the auth strategy’s Audience required does not equal this token’s aud, which is: ${aud}. Otherwise a scope or group required by the strategy, or a tool ACL, answered first: remove it, or the OPA scope policy is not the one deciding.` });
         } else if (r.status >= 500) {
           set('opa', { status: 'fail', ms, detail: `Kong answered ${r.status}: ${msg}`, hint: 'Kong could not get a decision from OPA and fails closed. On the Kong box: sudo docker ps (is the opa container up?), then curl http://172.17.0.1:8181/health. The policy must point at host 172.17.0.1, port 8181.' });
         } else {
@@ -271,7 +294,7 @@ export async function runPreflight(deps: Deps, onUpdate: (r: CheckResult) => voi
       if (r.status === 200 && body?.result?.serverInfo) {
         return { status: 'pass', detail: `initialize answered by ${body.result.serverInfo.name ?? 'the portal'}${up ? ` (upstream ${up} ms)` : ''}` };
       }
-      if (r.status === 401 || r.status === 403) return { status: 'fail', detail: `Kong refused initialize (HTTP ${r.status}): ${messageOf(r.text)}`, hint: 'initialize is allowed for any identified agent, so this points at the auth strategy or a stray ACL/policy rule.' };
+      if (r.status === 401 || r.status === 403) return { status: 'fail', detail: `Kong refused initialize (HTTP ${r.status}): ${messageOf(r.text)}`, hint: `initialize is allowed for any identified agent, so this points at the auth strategy or a stray ACL/policy rule.${r.status === 403 ? ` A plain 403 “Forbidden” usually means the strategy’s Audience required does not equal this token’s aud, which is: ${aud}.` : ''}` };
       if (r.status === 502 || r.status === 503 || r.status === 504) {
         return { status: 'fail', detail: `Kong could not reach the portal (HTTP ${r.status})`, hint: 'Check the MCP server’s upstream URL (bare https://portal.<host>), Base path /mcp, Strip path OFF, Preserve host OFF.' };
       }

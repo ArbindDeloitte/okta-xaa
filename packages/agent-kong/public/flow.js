@@ -20,6 +20,12 @@
 
   var KIND_LABEL = { local: 'App', 'xaa-okta': 'Okta', 'xaa-retail': 'Retail Auth', llm: 'LLM', mcp: 'MCP', portal: 'Portal' };
 
+  /** The short label for a step's kind. Step 3 is "Retail Auth" unless it ran against Okta's own authorization server. */
+  function kindLabel(h) {
+    if (h.kind === 'xaa-retail' && h.info && h.info['authorization server']) return 'Okta AS';
+    return KIND_LABEL[h.kind] || h.kind;
+  }
+
   function esc(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
@@ -152,8 +158,9 @@
         : 'Okta refused the token exchange.' + r;
     }
     if (hop.kind === 'xaa-retail') {
-      return hop.ok ? 'The Retail authorization server exchanged the ID-JAG for an access token carrying the granted scopes.' + r
-        : 'The Retail authorization server rejected the ID-JAG.' + r;
+      var asName = i['authorization server'] ? 'Okta authorization server' : 'Retail authorization server';
+      return hop.ok ? 'The ' + asName + ' exchanged the ID-JAG for an access token carrying the granted scopes.' + r
+        : 'The ' + asName + ' rejected the ID-JAG.' + r;
     }
     if (hop.kind === 'portal') {
       return hop.ok ? 'The agent called the portal directly (not through Kong) to reset the demo data.' + (i.restored ? ' Restored ' + fmt(i.restored) + '.' : '')
@@ -178,12 +185,22 @@
   var TONE = { ok: '#067647', bad: '#b42318', neutral: '#667085' };
 
   /** vis = { upTo: highest hop shown (Infinity = all), current: hop being walked through (or null), animate: hop to fade in } */
-  function svgFor(arrows, vis, firstNewHop) {
+  /**
+   * The lanes for one run. The third lane is "Retail Auth" unless Step 3 of that run went to Okta's own authorization server
+   * (the hop says so), in which case it is labelled for what it really was.
+   */
+  function lanesFor(run) {
+    var okta = run && run.hops && run.hops.some(function (h) { return h.kind === 'xaa-retail' && h.info && h.info['authorization server']; });
+    return okta ? LANES.map(function (l) { return l.id === 'auth' ? { id: 'auth', label: 'Okta AS', sub: 'custom AS' } : l; }) : LANES;
+  }
+
+  function svgFor(arrows, vis, firstNewHop, lanes) {
+    lanes = lanes || LANES;
     var W = 640;
     var left = 46;
-    var step = (W - 2 * left) / (LANES.length - 1);
+    var step = (W - 2 * left) / (lanes.length - 1);
     var laneX = {};
-    LANES.forEach(function (l, i) { laneX[l.id] = left + i * step; });
+    lanes.forEach(function (l, i) { laneX[l.id] = left + i * step; });
     var shown = arrows.filter(function (a) { return a.hop <= vis.upTo; });
     var used = { agent: true };
     shown.forEach(function (a) { used[a.from] = true; used[a.to] = true; });
@@ -202,7 +219,7 @@
     });
     out.push('</defs>');
 
-    LANES.forEach(function (l) {
+    lanes.forEach(function (l) {
       var x = laneX[l.id];
       var dim = used[l.id] ? '' : ' fl-dim';
       out.push('<g class="fl-lane' + dim + '">');
@@ -302,7 +319,7 @@
       if (notes[h.n]) body += '<div class="fl-infer"><div class="fl-infer-t">Inside Kong (inferred from the response)</div><ul>' + notes[h.n].map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul></div>';
       if (h.kong && Object.keys(h.kong).length) body += '<div class="fl-infer-t" style="margin-top:6px">Kong response headers</div>' + tableHtml(h.kong);
       return '<details class="fl-step' + (stepping && h.n === vis.current ? ' fl-cur-step' : '') + '" data-hop="' + h.n + '"' + (isOpen ? ' open' : '') + '>' +
-        '<summary><span class="fl-num">' + h.n + '</span><span class="fl-kind">' + esc(KIND_LABEL[h.kind] || h.kind) + '</span>' +
+        '<summary><span class="fl-num">' + h.n + '</span><span class="fl-kind">' + esc(kindLabel(h)) + '</span>' +
         '<span class="fl-title">' + esc(short(h.title, 70)) + '</span>' +
         '<span class="fl-chip ' + tone + '">' + esc(chip) + '</span>' +
         '<span class="fl-ms">' + esc(ms(h.ms)) + '</span>' +
@@ -533,7 +550,7 @@
       ? 'Masked so that no secret is kept in the history: <b>' + ex.masked.map(esc).join(', ') + '</b>. Start the server with <code>AGENT_KONG_SHOW_SECRETS=true</code> to keep them readable.'
       : 'No values were masked in this exchange.';
     return '<div class="fl-http-modal" role="dialog" aria-modal="true">' +
-      '<div class="fl-http-head"><div><b>' + esc(KIND_LABEL[hop.kind] || hop.kind) + ' · ' + esc(hop.title) + '</b>' +
+      '<div class="fl-http-head"><div><b>' + esc(kindLabel(hop)) + ' · ' + esc(hop.title) + '</b>' +
       '<div class="fl-muted">' + chip + ' ' + esc(ms(hop.ms)) + ' · sent at ' + esc(new Date(hop.at).toLocaleTimeString()) + '</div></div>' +
       '<button type="button" class="fl-http-x" data-http-close aria-label="Close">×</button></div>' +
       '<div class="fl-http-grid">' +
@@ -703,7 +720,7 @@
       if (stepping) {
         var hop = run.hops[play.cursor - 1];
         var bad = !hop.ok;
-        caption = '<div class="fl-caption' + (bad ? ' bad' : '') + '"><b>Step ' + play.cursor + ' of ' + n + ' · ' + esc(KIND_LABEL[hop.kind] || hop.kind) + ': ' + esc(short(hop.title, 80)) + '</b>' + esc(describe(hop, d.notes)) +
+        caption = '<div class="fl-caption' + (bad ? ' bad' : '') + '"><b>Step ' + play.cursor + ' of ' + n + ' · ' + esc(kindLabel(hop)) + ': ' + esc(short(hop.title, 80)) + '</b>' + esc(describe(hop, d.notes)) +
           (hop.http ? '<div class="fl-cap-act"><button type="button" class="fl-http-open" data-http="' + hop.n + '">⇄ View exact request &amp; response</button></div>' : '') + '</div>';
       }
 
@@ -711,7 +728,7 @@
         (opts.header === false ? '' : headerHtml(run)) +
         // the toolbar and the explanation stay pinned together at the top while the diagram or the details scroll
         '<div class="fl-sticky">' + barHtml(n, play, !!play.timer) + caption + '</div>' +
-        svgFor(d.arrows, vis, firstNew) +
+        svgFor(d.arrows, vis, firstNew, lanesFor(run)) +
         '<div class="fl-legend"><span><i style="border-color:' + TONE.ok + '"></i>allowed / ok</span><span><i style="border-color:' + TONE.bad + '"></i>refused / error</span><span><i style="border-color:' + TONE.neutral + ';border-top-style:dashed"></i>inferred (inside Kong)</span></div>' +
         '<div class="fl-steps">' + stepsHtml(run, d.notes, open, vis) + '</div>';
       seen.hops = n;
@@ -747,7 +764,7 @@
     };
   }
 
-  var api = { derive: derive, describe: describe, mount: mount, scrollDelta: scrollDelta, openHttp: openHttp, formatRequest: formatRequest, formatResponse: formatResponse, toCurl: toCurl, modalHtml: modalHtml, LANES: LANES, headerHtml: headerHtml, ms: ms, OUTCOME: OUTCOME, KIND_NAME: KIND_NAME };
+  var api = { derive: derive, describe: describe, mount: mount, scrollDelta: scrollDelta, openHttp: openHttp, formatRequest: formatRequest, formatResponse: formatResponse, toCurl: toCurl, modalHtml: modalHtml, LANES: LANES, lanesFor: lanesFor, headerHtml: headerHtml, ms: ms, OUTCOME: OUTCOME, KIND_NAME: KIND_NAME };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Flow = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -23,9 +23,13 @@ scopes contains s if {
 
 scopes contains s if some s in claims.scp
 
+# The calling agent: retail-auth puts it in `client_id`; Okta-issued tokens (Okta's own authorization server) use `cid`.
+# `client_id` wins when both exist, so tokens that worked before are decided exactly as before.
 agent := claims.client_id
 
-# Kill switch (like Kong UC4): put an agent client_id in data.retail.blocked_agents.
+agent := claims.cid if not claims.client_id
+
+# Kill switch (like Kong UC4): put an agent client_id (or Okta cid) in data.retail.blocked_agents.
 agent_blocked if agent in data.retail.blocked_agents
 
 # Only a single JSON-RPC object is understood; batches (arrays) and non-JSON bodies fall through to the default deny.

@@ -49,6 +49,18 @@ app.disable('x-powered-by');
 const RESOURCE_PATH = new URL(RESOURCE).pathname.replace(/\/+$/, '');
 const MCP_PATH = RESOURCE_PATH || '/mcp';
 
+// Extra paths that serve the SAME MCP endpoint, with the same token validation. The default adds /okta-mcp, so a separate Kong
+// MCP server (one whose auth strategy trusts Okta's own authorization server) can sit in front of it using the same plain
+// settings as the /mcp one (bare-host upstream, strip path off) and the portal sees the path it was asked for. The path does not
+// change what a token must prove: tokens are checked against the resource/issuer exactly as on /mcp.
+// PORTAL_EXTRA_MCP_PATHS="a,b" sets them; "none" turns the extra paths off.
+const EXTRA_MCP_PATHS = ((v) => (v.toLowerCase() === 'none' ? [] : v.split(',')))(env('PORTAL_EXTRA_MCP_PATHS', '/okta-mcp'))
+  .map((p) => p.trim())
+  .filter(Boolean)
+  .map((p) => (p.startsWith('/') ? p : `/${p}`))
+  .filter((p, i, all) => p !== MCP_PATH && all.indexOf(p) === i);
+const MCP_PATHS = [MCP_PATH, ...EXTRA_MCP_PATHS];
+
 // ---- OAuth protected resource metadata (RFC 9728) -------------------------------------------
 // Served at the root well-known URL and, for a resource with a path, at the path-inserted URL
 // (/.well-known/oauth-protected-resource/mcp) that RFC 9728 clients such as Okta fetch.
@@ -121,7 +133,7 @@ async function requireBearer(req: Request, res: Response, next: NextFunction) {
 }
 
 // ---- MCP endpoint (stateless Streamable HTTP; one server instance per request) --------------
-app.post(MCP_PATH, requireBearer, express.json(), async (req, res) => {
+app.post(MCP_PATHS, requireBearer, express.json(), async (req, res) => {
   const p = req.principal!;
   const server = new McpServer({ name: 'retail-portal', version: '1.0.0' });
 
@@ -155,8 +167,8 @@ app.post(MCP_PATH, requireBearer, express.json(), async (req, res) => {
 });
 const methodNotAllowed = (_req: Request, res: Response) =>
   res.status(405).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed (stateless server)' }, id: null });
-app.get(MCP_PATH, methodNotAllowed);
-app.delete(MCP_PATH, methodNotAllowed);
+app.get(MCP_PATHS, methodNotAllowed);
+app.delete(MCP_PATHS, methodNotAllowed);
 
 // ---- REST API (same tools, same governance) -------------------------------------------------
 app.get('/api/me', requireBearer, (req, res) => {
@@ -226,6 +238,7 @@ const server = app.listen(PORT, () => {
   void selfCheck();
   console.log(`Retail Portal (resource server + MCP) on ${RESOURCE}`);
   console.log(`  MCP endpoint : ${new URL(RESOURCE).origin}${MCP_PATH}`);
+  for (const p of EXTRA_MCP_PATHS) console.log(`  MCP endpoint : ${new URL(RESOURCE).origin}${p}  (same endpoint, extra path)`);
   console.log(`  Console      : ${new URL(RESOURCE).origin}/`);
   console.log(`  Trusts AS    : ${AUTH_ISSUER}`);
   for (const iss of OBO_ISSUERS) console.log(`  Also trusts  : ${iss} (Okta tokens, audience ${OBO_AUDIENCE})`);

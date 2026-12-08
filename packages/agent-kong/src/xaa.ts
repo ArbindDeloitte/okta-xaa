@@ -27,6 +27,8 @@ export type TraceStep = {
   data?: unknown;
   /** the exact request and response of this step's HTTP call (secrets masked, see capture.ts) */
   http?: HttpExchange;
+  /** set on step 3 when it ran against Okta's own authorization server (left unset for Retail Auth) */
+  authServer?: 'okta';
 };
 
 export class XaaError extends Error {
@@ -35,7 +37,12 @@ export class XaaError extends Error {
   }
 }
 
+/** Which authorization server step 3 talks to: Retail Auth (the default) or Okta's own custom authorization server. */
+export type XaaTarget = { kind: 'retail' } | { kind: 'okta'; issuer: string; audience?: string };
+
 export type RetailAccess = {
+  /** which authorization server issued the access token */
+  authServer?: 'retail' | 'okta';
   accessToken: string;
   /** The ID-JAG (identity assertion) Okta issued in step 2: the "XAA token". Kept so the demo can show and copy it. */
   idJag?: string;
@@ -55,6 +62,23 @@ export async function oktaTokenEndpoint(): Promise<string> {
     cache.oktaToken = ((await r.json()) as { token_endpoint: string }).token_endpoint;
   }
   return cache.oktaToken;
+}
+
+const oktaAsTokenEndpoints = new Map<string, string>();
+
+/** Token endpoint of an Okta custom authorization server, from its public metadata (cached per issuer). */
+async function oktaAsTokenEndpoint(issuer: string): Promise<string> {
+  const known = oktaAsTokenEndpoints.get(issuer);
+  if (known) return known;
+  const url = `${issuer}/.well-known/oauth-authorization-server`;
+  const r = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+  const type = r.headers.get('content-type') ?? '';
+  const meta = type.includes('json') ? ((await r.json().catch(() => ({}))) as { token_endpoint?: string }) : undefined;
+  if (!r.ok || !meta?.token_endpoint) {
+    throw new Error(`${url} returned HTTP ${r.status} (${type || 'no content type'}) instead of OAuth metadata. Check AGENT_KONG_OKTA_AS_ISSUER / XAA_PROBE_TARGET_ISSUER.`);
+  }
+  oktaAsTokenEndpoints.set(issuer, meta.token_endpoint);
+  return meta.token_endpoint;
 }
 
 async function retailTokenEndpoint(): Promise<string> {
@@ -162,8 +186,19 @@ const hint = (code: string | undefined, step: 2 | 3) => {
 };
 
 /** Run the full XAA flow for the signed-in user. Appends human-readable steps to `trace`. */
-export async function performXaa(tokens: { idToken: string; refreshToken?: string }, trace: TraceStep[], requestedScopes: string[]): Promise<RetailAccess> {
+export async function performXaa(
+  tokens: { idToken: string; refreshToken?: string },
+  trace: TraceStep[],
+  requestedScopes: string[],
+  target: XaaTarget = { kind: 'retail' },
+): Promise<RetailAccess> {
   const { idToken } = tokens;
+  const toOkta = target.kind === 'okta';
+  // who the ID-JAG is for (step 2) and what is exchanged for the access token (step 3) depends on the chosen server
+  const jagAudience = toOkta ? target.issuer : cfg.retail.authIssuer;
+  const jagResource = toOkta ? target.audience || undefined : cfg.okta.sendResource ? cfg.retail.resource : undefined;
+  const asName = toOkta ? 'Okta authorization server' : 'Retail authorization server';
+  const asTag: { authServer?: 'okta' } = toOkta ? { authServer: 'okta' } : {};
   const useRefresh = cfg.okta.subjectToken === 'refresh_token';
   if (useRefresh && !tokens.refreshToken) {
     trace.push({ step: 1, title: 'User refresh token', status: 'error', detail: 'Okta did not return a refresh token at sign-in' });
@@ -191,8 +226,8 @@ export async function performXaa(tokens: { idToken: string; refreshToken?: strin
   const t2Title = useRefresh ? 'Okta: refresh token → ID-JAG' : 'Okta: ID token → ID-JAG';
   let scopes = [...requestedScopes];
   const sent = {
-    audience: cfg.retail.authIssuer,
-    resource: cfg.okta.sendResource ? cfg.retail.resource : '(not sent)',
+    audience: jagAudience,
+    resource: jagResource ?? '(not sent)',
     scope: scopes.join(' '),
     subject_token_type: useRefresh ? REFRESH_TOKEN : ID_TOKEN,
     client_id: cfg.okta.clientId,
@@ -205,8 +240,8 @@ export async function performXaa(tokens: { idToken: string; refreshToken?: strin
         requested_token_type: ID_JAG,
         subject_token: useRefresh ? tokens.refreshToken : idToken,
         subject_token_type: useRefresh ? REFRESH_TOKEN : ID_TOKEN,
-        audience: cfg.retail.authIssuer,
-        resource: cfg.okta.sendResource ? cfg.retail.resource : undefined,
+        audience: jagAudience,
+        resource: jagResource,
         scope: wanted.join(' '),
         ...(await oktaClientAuth(endpoint)),
       });
@@ -252,40 +287,48 @@ export async function performXaa(tokens: { idToken: string; refreshToken?: strin
 
   const t3 = Date.now();
   try {
-    const endpoint = await retailTokenEndpoint();
-    const r = await postForm(endpoint, {
-      grant_type: JWT_BEARER,
-      assertion: idJag,
-      scope: scopes.join(' '),
-      client_id: cfg.retail.clientId,
-      client_secret: cfg.retail.clientSecret,
-    });
+    // Retail Auth: client_id + client_secret in the body (as before). Okta's authorization server: private_key_jwt, like the probe.
+    const endpoint = toOkta ? await oktaAsTokenEndpoint(target.issuer) : await retailTokenEndpoint();
+    const r = await postForm(
+      endpoint,
+      toOkta
+        ? { grant_type: JWT_BEARER, assertion: idJag, scope: scopes.join(' '), ...(await oktaClientAuth(endpoint)) }
+        : { grant_type: JWT_BEARER, assertion: idJag, scope: scopes.join(' '), client_id: cfg.retail.clientId, client_secret: cfg.retail.clientSecret },
+    );
     if (!r.ok) {
       const msg = `${r.json.error ?? 'error'}: ${r.json.error_description ?? `HTTP ${r.status}`}`;
-      trace.push({ step: 3, title: 'Retail AS: ID-JAG → access token', status: 'error', ms: Date.now() - t3, detail: msg, http: r.exchange });
-      throw new XaaError(`The Retail authorization server rejected the ID-JAG (${msg})`, r.json.error ?? 'retail_as_error', 3);
+      trace.push({ step: 3, title: toOkta ? 'Okta AS: ID-JAG → access token' : 'Retail AS: ID-JAG → access token', status: 'error', ms: Date.now() - t3, detail: msg, http: r.exchange, ...asTag });
+      throw new XaaError(
+        `The ${asName} rejected the ID-JAG (${msg})${toOkta ? '. This Okta authorization server does not accept ID-JAGs for this agent: the agent app needs an enabled XAA connection (Authorization server type) to it' : ''}`,
+        r.json.error ?? (toOkta ? 'okta_as_error' : 'retail_as_error'),
+        3,
+      );
     }
     const claims = decodeJwt(r.json.access_token);
+    // Okta-issued tokens carry their scopes as an `scp` array; Retail Auth's as a `scope` string (also in the token response)
+    const grantedScope = String(r.json.scope ?? (Array.isArray(claims.scp) ? (claims.scp as string[]).join(' ') : ''));
     trace.push({
       step: 3,
-      title: 'Retail authorization server: ID-JAG → access token',
+      title: `${asName}: ID-JAG → access token`,
       status: 'ok',
       ms: Date.now() - t3,
-      detail: `scope: ${r.json.scope}${r.json.role ? ` · user role: ${r.json.role}` : ''} · expires in ${r.json.expires_in}s`,
+      detail: `scope: ${grantedScope}${r.json.role ? ` · user role: ${r.json.role}` : ''} · expires in ${r.json.expires_in}s`,
       data: { header: decodeProtectedHeader(r.json.access_token), claims },
       http: r.exchange,
+      ...asTag,
     });
     return {
+      authServer: toOkta ? 'okta' : 'retail',
       accessToken: r.json.access_token,
       idJag,
-      scope: String(r.json.scope ?? '').split(/\s+/).filter(Boolean),
+      scope: grantedScope.split(/\s+/).filter(Boolean),
       role: typeof r.json.role === 'string' ? r.json.role : undefined,
       expiresAt: Date.now() + Number(r.json.expires_in ?? 300) * 1000,
       claims: claims as Record<string, unknown>,
     };
   } catch (e) {
     if (e instanceof XaaError) throw e;
-    trace.push({ step: 3, title: 'Retail AS: ID-JAG → access token', status: 'error', ms: Date.now() - t3, detail: (e as Error).message, http: exchangeOf(e) });
-    throw new XaaError(`Could not reach the Retail authorization server: ${(e as Error).message}`, 'retail_as_unreachable', 3);
+    trace.push({ step: 3, title: toOkta ? 'Okta AS: ID-JAG → access token' : 'Retail AS: ID-JAG → access token', status: 'error', ms: Date.now() - t3, detail: (e as Error).message, http: exchangeOf(e), ...asTag });
+    throw new XaaError(`Could not reach the ${asName}: ${(e as Error).message}`, toOkta ? 'okta_as_unreachable' : 'retail_as_unreachable', 3);
   }
 }

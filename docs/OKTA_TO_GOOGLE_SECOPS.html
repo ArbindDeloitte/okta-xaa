@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forward Okta Logs to Google SecOps – Implementation Guide</title>
+<style>
+  :root{
+    --bg:#f7f8fa; --card:#fff; --ink:#1b2430; --muted:#5c6773; --line:#e3e7ec;
+    --accent:#0b57d0; --accent-soft:#e8f0fe; --ok:#137333; --ok-soft:#e6f4ea;
+    --warn:#b06000; --warn-soft:#fef7e0; --bad:#b3261e; --bad-soft:#fce8e6;
+    --code-bg:#0f1720; --code-ink:#e6edf3;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+  .layout{display:grid;grid-template-columns:260px 1fr;min-height:100vh}
+  nav{position:sticky;top:0;align-self:start;height:100vh;overflow:auto;padding:24px 18px;border-right:1px solid var(--line);background:var(--card)}
+  nav h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 10px}
+  nav a{display:block;padding:6px 10px;border-radius:6px;color:var(--ink);text-decoration:none;font-size:14px}
+  nav a:hover{background:var(--accent-soft);color:var(--accent)}
+  nav a.sub{padding-left:22px;color:var(--muted);font-size:13px}
+  main{max-width:960px;padding:40px 48px 80px}
+  header.hero{margin-bottom:28px}
+  header.hero h1{font-size:30px;margin:0 0 8px;line-height:1.25}
+  header.hero p{margin:0;color:var(--muted);font-size:16px}
+  section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:26px 30px;margin:0 0 22px}
+  h2{font-size:22px;margin:0 0 14px}
+  h3{font-size:17px;margin:26px 0 8px}
+  h4{font-size:15px;margin:18px 0 6px}
+  p{margin:8px 0}
+  ol,ul{padding-left:22px;margin:8px 0}
+  li{margin:5px 0}
+  code{font:13px ui-monospace,Consolas,Menlo,monospace;background:#eef1f5;padding:1px 6px;border-radius:4px}
+  pre{position:relative;background:var(--code-bg);color:var(--code-ink);padding:14px 16px;border-radius:8px;overflow:auto;margin:10px 0;font:13px/1.55 ui-monospace,Consolas,Menlo,monospace}
+  pre code{background:none;padding:0;color:inherit}
+  .copy{position:absolute;top:8px;right:8px;background:#2a3645;color:#cfd8e3;border:0;border-radius:5px;padding:3px 9px;font-size:12px;cursor:pointer}
+  .copy:hover{background:#3a4a5e}
+  table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:#f0f3f7}
+  .callout{border-left:4px solid;border-radius:6px;padding:10px 14px;margin:14px 0;font-size:14px}
+  .callout.info{background:var(--accent-soft);border-color:var(--accent)}
+  .callout.warn{background:var(--warn-soft);border-color:var(--warn)}
+  .callout.bad{background:var(--bad-soft);border-color:var(--bad)}
+  .callout.ok{background:var(--ok-soft);border-color:var(--ok)}
+  .callout strong:first-child{display:block;margin-bottom:2px}
+  .tag{display:inline-block;font-size:11px;font-weight:600;padding:1px 8px;border-radius:99px;margin-left:6px;vertical-align:middle}
+  .tag.doc{background:var(--ok-soft);color:var(--ok)}
+  .tag.ext{background:var(--warn-soft);color:var(--warn)}
+  .flow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:14px 0}
+  .flow .box{border:1px solid var(--line);background:#f0f3f7;border-radius:8px;padding:10px 14px;font-size:13px;text-align:center}
+  .flow .box b{display:block;font-size:14px}
+  .flow .arrow{color:var(--muted);font-size:20px}
+  .checklist li{list-style:none;margin-left:-22px}
+  .checklist input{margin-right:8px}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .col{border:1px solid var(--line);border-radius:10px;padding:14px 16px;background:#fbfcfd}
+  .col h4{margin-top:0}
+  footer{color:var(--muted);font-size:13px;margin-top:30px}
+  @media (max-width:900px){
+    .layout{grid-template-columns:1fr} nav{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}
+    main{padding:24px 18px 60px} .cols{grid-template-columns:1fr}
+  }
+  @media print{nav{display:none}.layout{display:block}section{break-inside:avoid}.copy{display:none}}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h2>Contents</h2>
+  <a href="#overview">1. Overview</a>
+  <a href="#prereq">2. Prerequisites</a>
+  <a href="#okta">3. Okta configuration</a>
+  <a class="sub" href="#okta-admin">3.1 Read-only admin</a>
+  <a class="sub" href="#okta-zone">3.2 IP zone (optional)</a>
+  <a class="sub" href="#okta-token">3.3 API token</a>
+  <a href="#secops-logs">4. Feed: Okta system logs</a>
+  <a href="#secops-uc">5. Feed: Okta User Context</a>
+  <a href="#hostnames">6. Hostnames &amp; rate limits</a>
+  <a href="#validate">7. Validate ingestion</a>
+  <a href="#mapping">8. What the parsers produce</a>
+  <a href="#trouble">9. Troubleshooting</a>
+  <a href="#checklist">10. Go-live checklist</a>
+  <a href="#sources">11. Sources &amp; accuracy notes</a>
+</nav>
+
+<main>
+<header class="hero">
+  <h1>Forward Okta Logs to Google Security Operations (SecOps)</h1>
+  <p>Step-by-step implementation for the two Okta log types supported by Google SecOps default parsers: <b>Okta</b> (system logs) and <b>Okta User Context</b> (user entity data).</p>
+</header>
+
+<div class="callout info">
+  <strong>How to read the tags</strong>
+  <span class="tag doc">Google doc</span> = stated on the Google SecOps documentation pages you provided (parser versions at time of reading: Okta <b>24.0</b>, Okta User Context <b>14.0</b>).
+  <span class="tag ext">Not in doc</span> = general knowledge or a recommendation that those pages do not state. Verify these in your environment.
+</div>
+
+<section id="overview">
+  <h2>1. Overview</h2>
+  <p>Google SecOps <b>pulls</b> logs from Okta using the <b>Third party API</b> feed source type. There is no agent, forwarder, or Okta Event Hook to deploy: you give SecOps an Okta API token and your Okta hostname, and the feed fetches data on its own.</p>
+  <div class="flow">
+    <div class="box"><b>Okta tenant</b>System log + user data</div><div class="arrow">←</div>
+    <div class="box"><b>SecOps feed</b>Third party API<br>SSWS API token</div><div class="arrow">→</div>
+    <div class="box"><b>Default parser</b>Okta / Okta User Context</div><div class="arrow">→</div>
+    <div class="box"><b>UDM events &amp; entities</b>Search, rules, detections</div>
+  </div>
+  <table>
+    <tr><th></th><th>Okta (system logs)</th><th>Okta User Context</th></tr>
+    <tr><td>Log type in SecOps</td><td><code>Okta</code> (in the "Okta" content pack)</td><td><code>Okta User Context</code></td></tr>
+    <tr><td>What it carries</td><td>Authentication, policy, admin and app events (JSON; single events or JSON arrays)</td><td>User profile / entity context: status, manager, department, title, phones, etc.</td></tr>
+    <tr><td>Result in SecOps</td><td>UDM <b>events</b></td><td>UDM <b>entities</b> (<code>entity_type = USER</code>)</td></tr>
+    <tr><td>Okta role needed</td><td>Read-Only Administrator (minimum)</td><td>Read-Only Administrator (minimum)</td></tr>
+    <tr><td>Parser version read</td><td>24.0</td><td>14.0</td></tr>
+  </table>
+  <div class="callout ok"><strong>Recommendation</strong>Configure both feeds. System logs give you the events to detect on; User Context enriches those events with who the user is (department, manager, status).</div>
+</section>
+
+<section id="prereq">
+  <h2>2. Prerequisites <span class="tag doc">Google doc</span></h2>
+  <ul>
+    <li>A Google SecOps instance (with permission to manage feeds).</li>
+    <li>Privileged access to the Okta tenant / Admin Console.</li>
+    <li>Permission to create API tokens in Okta.</li>
+    <li>Your Okta domain – the <b>Okta-hosted</b> hostname (for example <code>company.okta.com</code>), <b>not</b> a custom domain. See <a href="#hostnames">hostnames by region</a>.</li>
+    <li>If your organisation restricts API tokens by network location: the SecOps third-party API IP ranges (from the SecOps feed-management "IP allowlisting" documentation) to put in an IP zone – see <a href="#okta-zone">3.2</a>.</li>
+  </ul>
+</section>
+
+<section id="okta">
+  <h2>3. Okta configuration</h2>
+  <p>You create a dedicated read-only identity, then generate an API token <i>as that identity</i>. An Okta API token inherits the permissions of the account that creates it, so a dedicated least-privilege account is the safe pattern.</p>
+
+  <h3 id="okta-admin">3.1 Create a read-only administrator <span class="tag doc">Google doc</span></h3>
+  <ol>
+    <li>Sign in to the Okta Admin Console.</li>
+    <li>Create a Standard User: <b>Directory &gt; People &gt; Add person</b>, fill in the required fields. (An existing standard user can be used instead; a dedicated service-style user is preferable.)</li>
+    <li>Go to <b>Security &gt; Administrators</b>.</li>
+    <li>Click <b>Add Administrator</b>.</li>
+    <li>In <b>Administrator assignment by admin</b>, find the Standard User.</li>
+    <li>In the roles section, select <b>Read-Only Administrator</b>.</li>
+    <li>Save, then sign out of your own admin account.</li>
+  </ol>
+  <div class="callout info"><strong>Role requirement</strong>The User Context page lists <b>Read-Only Administrator</b> as the minimum role (Read access to user profile data); <b>Super Administrator</b> also works but is unnecessary. Neither page lists granular OAuth scopes – the integration uses an SSWS API token, not an OAuth app.</div>
+
+  <h3 id="okta-zone">3.2 Optional: restrict the token to an IP zone <span class="tag doc">Google doc</span></h3>
+  <p>Skip this section if you do not restrict tokens by IP; choose <b>Any IP</b> when creating the token in 3.3.</p>
+  <div class="callout bad"><strong>Important warning from the doc</strong>The published SecOps third-party API IP ranges include public Google Cloud customer ranges and are <b>not</b> a dedicated SecOps egress list. Do <b>not</b> add them to a trusted IP zone, do not exempt them from ThreatInsight, and do not use them in sign-on policies. Bind the zone <b>only</b> to this read-only API token.</div>
+  <ol>
+    <li>Okta Admin Console &rarr; <b>Security &gt; Networks</b>.</li>
+    <li>Click <b>Add Zone &gt; IP Zone</b>.</li>
+    <li>Name it, e.g. <code>Google SecOps API Token Zone</code>.</li>
+    <li>In <b>Gateway IPs</b>, add the CIDR ranges from the SecOps IP allowlist documentation.</li>
+    <li>Leave <b>Trusted Proxy IPs</b> <b>blank</b> (Okta ThreatInsight treats trusted proxies as trusted).</li>
+    <li>Leave <b>Block access from IPs matching conditions listed in this zone</b> <b>unchecked</b>.</li>
+    <li>Click <b>Save</b>.</li>
+  </ol>
+  <p><b>Post-save checks (from the doc):</b></p>
+  <ul>
+    <li><b>Security &gt; General &gt; Okta ThreatInsight settings</b>: the zone must <b>not</b> be listed under <i>Exempt Zones</i>.</li>
+    <li>No existing sign-on policy, global session policy, or other API token should use broad conditions such as <i>In zone: All Zones</i> or <i>In any network zone defined in Okta</i>.</li>
+  </ul>
+
+  <h3 id="okta-token">3.3 Create the API token <span class="tag doc">Google doc</span></h3>
+  <ol>
+    <li>Sign in to the Okta Admin Console <b>as the read-only administrator</b> from 3.1.</li>
+    <li>Go to <b>Security &gt; API</b> and open the <b>Tokens</b> tab.</li>
+    <li>Click <b>Create Token</b>.</li>
+    <li>Give it a meaningful name, e.g. <code>Google SecOps Integration</code>.</li>
+    <li>Under <b>API calls made with this token must originate from</b>, choose <b>Any IP</b> (if you did not create a zone) or <b>In any of the following zones</b> and pick the dedicated zone. <b>Do not</b> choose <i>In any network zone defined in Okta</i>.</li>
+    <li>Click <b>Create Token</b>.</li>
+    <li>Copy the token value, then click <b>OK, got it</b>.</li>
+  </ol>
+  <div class="callout warn"><strong>The token is shown only once</strong>It cannot be retrieved later. If lost, generate a new one. Store it in your secrets manager. The token is bound to the creating account – if that account is deactivated or loses its role, the feed stops working.</div>
+  <p>Tokens look like <code>00QCGr-1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1</code> (example format from the doc).</p>
+</section>
+
+<section id="secops-logs">
+  <h2>4. SecOps feed: Okta system logs <span class="tag doc">Google doc</span></h2>
+  <p>You can create the feed from either entry point:</p>
+  <div class="cols">
+    <div class="col"><h4>Option A – Feed Management</h4>
+      <ol>
+        <li><b>Settings &gt; Data Management &gt; Feeds</b><br>(SIEM-only platform: <b>Settings &gt; Feeds</b>)</li>
+        <li>Click <b>Add New Feed</b></li>
+        <li>Choose <b>Configure a single feed</b>, name it, select source type <b>Third party API</b> and log type <b>Okta</b></li>
+      </ol>
+    </div>
+    <div class="col"><h4>Option B – Content Hub</h4>
+      <ol>
+        <li><b>Content Hub &gt; Content Packs &gt; Get Started</b></li>
+        <li>Click the <b>Okta</b> pack</li>
+        <li>Locate the <b>Okta</b> log type</li>
+      </ol>
+      <p style="font-size:13px;color:var(--muted)">Content Hub is not available on the SIEM standalone platform.</p>
+    </div>
+  </div>
+  <h3>Input parameters</h3>
+  <table>
+    <tr><th>Field</th><th>Value</th></tr>
+    <tr><td>Source Type</td><td><b>Third party API (recommended)</b></td></tr>
+    <tr><td>Authentication HTTP header</td><td>Format shown on the Okta page: <code>Authorization:&lt;API_KEY&gt;</code><br>Format shown on the User Context page: <code>Authorization:SSWS your-api-token</code> (see note below)</td></tr>
+    <tr><td>API Hostname</td><td>Your Okta domain, e.g. <code>&lt;your-domain&gt;.okta.com</code> (no <code>https://</code>; not a custom domain)</td></tr>
+    <tr><td>Asset namespace</td><td>Optional – tags assets from this feed (see SecOps asset namespaces doc)</td></tr>
+    <tr><td>Ingestion labels</td><td>Optional – label applied to every event from this feed</td></tr>
+    <tr><td>Feed name</td><td>Pre-populated under advanced options; can be edited</td></tr>
+  </table>
+  <div class="callout warn"><strong>Header format inconsistency between the two Google pages</strong>The Okta page writes the header as <code>Authorization:&lt;API_KEY&gt;</code> and the User Context page as <code>Authorization:SSWS &lt;token&gt;</code>. Okta API tokens are authenticated with the <code>SSWS</code> scheme, so use <b>
+<code>Authorization:SSWS &lt;your-api-token&gt;</code></b> for both feeds. <span class="tag ext">Not in doc</span> (the SSWS requirement is Okta behaviour; the SSWS form appears only on the User Context page). If the feed reports an authentication error, this is the first thing to re-check.</div>
+  <h3>Create</h3>
+  <ol>
+    <li>Fill in the fields above and click <b>Next</b> (Feed Management) or <b>Create Feed</b> (Content Hub).</li>
+    <li>On <b>Finalize</b>, review and click <b>Submit</b>.</li>
+  </ol>
+  <p>After creation the feed begins pulling system-log events from the tenant. The doc states the parser handles both single events and batches delivered as a JSON array.</p>
+</section>
+
+<section id="secops-uc">
+  <h2>5. SecOps feed: Okta User Context <span class="tag doc">Google doc</span></h2>
+  <ol>
+    <li><b>Settings &gt; Data Management &gt; Feeds</b> (SIEM-only: <b>Settings &gt; Feeds</b>) &rarr; <b>Add New Feed</b>.</li>
+    <li>Click <b>Configure a single feed</b>.</li>
+    <li><b>Feed name</b>: e.g. <code>Okta User Context</code>.</li>
+    <li><b>Source type</b>: <b>Third party API</b>.</li>
+    <li><b>Log type</b>: <b>Okta User Context</b>. Click <b>Next</b>.</li>
+    <li>Input parameters:
+      <table>
+        <tr><th>Field</th><th>Value</th></tr>
+        <tr><td>Authentication HTTP header</td><td><code>Authorization:SSWS your-api-token</code></td></tr>
+        <tr><td>API Hostname</td><td>Fully-qualified Okta domain, e.g. <code>company.okta.com</code> (not a custom domain)</td></tr>
+        <tr><td>Manager ID Reference Field</td><td>Optional. Use when managers are referenced by an ID that is not the Okta user ID.</td></tr>
+        <tr><td>Asset namespace</td><td>Optional</td></tr>
+        <tr><td>Ingestion labels</td><td>Optional</td></tr>
+      </table>
+    </li>
+    <li>Click <b>Next</b>, review on <b>Finalize</b>, click <b>Submit</b>.</li>
+  </ol>
+  <p>The feed then pulls user data from Okta in chronological order.</p>
+  <div class="callout info"><strong>Reuse the same token?</strong>Both feeds can use the same read-only token, but a separate token per feed makes revocation and troubleshooting cleaner. <span class="tag ext">Not in doc</span></div>
+</section>
+
+<section id="hostnames">
+  <h2>6. Hostnames and rate limits</h2>
+  <h3>API hostname by Okta region <span class="tag doc">Google doc</span></h3>
+  <table>
+    <tr><th>Region</th><th>Hostname</th></tr>
+    <tr><td>US (default)</td><td><code>{org-name}.okta.com</code></td></tr>
+    <tr><td>EU (EMEA)</td><td><code>{org-name}.okta-emea.com</code></td></tr>
+    <tr><td>APAC</td><td><code>{org-name}.okta.com.au</code></td></tr>
+    <tr><td>Preview (testing)</td><td><code>{org-name}.oktapreview.com</code></td></tr>
+  </table>
+  <h3>Rate limits stated on the User Context page <span class="tag doc">Google doc</span></h3>
+  <ul>
+    <li>Default: 600 requests/minute for most endpoints.</li>
+    <li>System Log API: 60 requests/minute.</li>
+    <li>User endpoints: 600 requests/minute.</li>
+    <li>SecOps applies exponential backoff on rate limiting. For persistent issues, ask Okta support to raise limits.</li>
+  </ul>
+  <div class="callout info"><strong>Note</strong>Effective limits in your tenant depend on your Okta plan and any rate-limit settings applied to the token; check <b>Reports &gt; Rate Limits</b> in the Admin Console if you see HTTP 429 responses. <span class="tag ext">Not in doc</span></div>
+</section>
+
+<section id="validate">
+  <h2>7. Validate ingestion</h2>
+  <ol>
+    <li><b>Feed status</b>: in <b>Settings &gt; Feeds</b>, confirm the feed shows as active with no error status. SecOps also exposes ingestion health in its Data Ingestion and Health dashboard. <span class="tag ext">Not in doc</span></li>
+    <li><b>Generate test activity</b> in Okta (sign in / sign out with a test user, or change a test user's attribute) and wait for the next poll.</li>
+    <li><b>Search events</b> in SecOps UDM Search. Useful starting queries (the vendor/product values come from the doc's fixed mappings):
+<pre><button class="copy">Copy</button><code>metadata.vendor_name = "Okta" AND metadata.product_name = "Okta"</code></pre>
+<pre><button class="copy">Copy</button><code>metadata.vendor_name = "Okta" AND metadata.product_event_type = "user.session.start"</code></pre>
+      <span class="tag ext">Not in doc</span> – the second query uses a standard Okta event type; adapt as needed.</li>
+    <li><b>Check user-context entities</b>. The doc sets, on entities: <code>entity_type = USER</code>, <code>vendor_name = Okta</code>, <code>product_name = Identity Cloud</code>. In UDM Search, entity data is queried through the <code>graph.*</code> namespace, for example:
+<pre><button class="copy">Copy</button><code>graph.metadata.vendor_name = "Okta" AND graph.metadata.entity_type = "USER"</code></pre>
+      <span class="tag ext">Not in doc</span> – confirm the query field names in your SecOps version.</li>
+    <li><b>Spot-check parsing</b>: open an event and confirm <code>principal.user.userid</code>, <code>principal.ip</code>, <code>metadata.event_timestamp</code>, and <code>security_result.*</code> are populated.</li>
+  </ol>
+</section>
+
+<section id="mapping">
+  <h2>8. What the parsers produce <span class="tag doc">Google doc</span></h2>
+  <h3>Okta (system logs)</h3>
+  <table>
+    <tr><th>Okta field</th><th>UDM field</th></tr>
+    <tr><td>(constant)</td><td><code>metadata.vendor_name</code> = <code>Okta</code>, <code>metadata.product_name</code> = <code>Okta</code>, <code>extensions.auth.type</code> = <code>SSO</code></td></tr>
+    <tr><td><code>published</code></td><td><code>metadata.event_timestamp</code></td></tr>
+    <tr><td><code>eventType</code></td><td><code>metadata.product_event_type</code></td></tr>
+    <tr><td><code>uuid</code></td><td><code>metadata.product_log_id</code></td></tr>
+    <tr><td><code>displayMessage</code></td><td><code>security_result.summary</code></td></tr>
+    <tr><td><code>outcome.result</code> / <code>outcome.reason</code></td><td><code>security_result.action</code> / <code>security_result.category_details</code></td></tr>
+    <tr><td><code>severity</code></td><td><code>security_result.severity</code></td></tr>
+    <tr><td><code>risk.level</code> / <code>risk.reasons</code></td><td><code>security_result.severity_details</code> / <code>security_result.description</code></td></tr>
+    <tr><td><code>client.ipAddress</code></td><td><code>principal.ip</code></td></tr>
+    <tr><td><code>client.userAgent</code></td><td><code>network.http.user_agent</code>, <code>network.http.parsed_user_agent</code></td></tr>
+    <tr><td>geolocation</td><td><code>principal.location.*</code></td></tr>
+    <tr><td><code>target[0].alternateId</code>, <code>target[1].alternateId</code></td><td><code>target.user.userid</code></td></tr>
+    <tr><td><code>target[0].id</code> / <code>target[0].displayName</code></td><td><code>target.user.product_object_id</code> / <code>target.user.user_display_name</code></td></tr>
+    <tr><td><code>transaction.id</code> / <code>authenticationContext.externalSessionId</code></td><td><code>network.session_id</code> / <code>network.parent_session_id</code></td></tr>
+  </table>
+  <p style="color:var(--muted);font-size:13px">This is a summary of key rows; the Google page contains the complete main, array, and delta mapping tables.</p>
+  <div class="callout warn"><strong>Parser change on 26 Aug 2025</strong>The parser's log-field mappings and event-type classification were updated. Examples: <code>app.oauth2.as.authorize</code> and <code>app.oauth2.token.grant</code> moved from <code>USER_UNCATEGORIZED</code> to <code>USER_LOGIN</code>; <code>application.user_membership.remove</code> to <code>USER_CHANGE_PERMISSIONS</code>; <code>user.authentication.slo</code> to <code>USER_LOGOUT</code>; iOS platform value changed from <code>MAC</code> to <code>IOS</code>. Detection rules written against the older classification may need review.</div>
+
+  <h3>Okta User Context</h3>
+  <table>
+    <tr><th>Okta field</th><th>UDM field (under <code>event.idm.entity.entity</code>)</th></tr>
+    <tr><td>(constants)</td><td><code>entity_type</code> = <code>USER</code>; vendor <code>Okta</code>; product <code>Identity Cloud</code></td></tr>
+    <tr><td><code>id</code></td><td><code>metadata.product_entity_id</code></td></tr>
+    <tr><td><code>profile.samAccountName</code> → <code>profile.login</code> (if not an email) → <code>profile.ldapUid</code></td><td><code>user.userid</code> (in that precedence)</td></tr>
+    <tr><td><code>profile.displayName</code>, <code>firstName</code>, <code>lastName</code></td><td><code>user.user_display_name</code>, <code>first_name</code>, <code>last_name</code></td></tr>
+    <tr><td><code>profile.email</code>, <code>secondEmail</code>, <code>login</code> (if email)</td><td><code>user.email_addresses</code></td></tr>
+    <tr><td><code>profile.department</code>, <code>title</code>, <code>employeeNumber</code></td><td><code>user.department</code>, <code>title</code>, <code>employee_id</code></td></tr>
+    <tr><td><code>profile.organization</code> else <code>company</code></td><td><code>user.company_name</code></td></tr>
+    <tr><td><code>profile.manager</code>, <code>managerEmail</code>, <code>managerId</code></td><td><code>user.managers.*</code></td></tr>
+    <tr><td><code>lastLogin</code>, <code>passwordChanged</code></td><td><code>user.last_login_time</code>, <code>user.last_password_change_time</code></td></tr>
+    <tr><td><code>status</code></td><td><code>user.user_authentication_status</code>: ACTIVE / RECOVERY / LOCKED_OUT / PASSWORD_EXPIRED → <code>ACTIVE</code>; SUSPENDED → <code>SUSPENDED</code>; DEPROVISIONED → <code>DELETED</code>; other → <code>UNKNOWN_AUTHENTICATION_STATUS</code></td></tr>
+  </table>
+  <p style="color:var(--muted);font-size:13px">Many additional profile attributes (cost center, Workday ID, AD object GUID, etc.) are carried as <code>labels</code> / <code>user.attribute.labels</code>. See the Google page for the full table.</p>
+</section>
+
+<section id="trouble">
+  <h2>9. Troubleshooting</h2>
+  <table>
+    <tr><th>Symptom</th><th>Likely cause / action</th></tr>
+    <tr><td>Authentication error / 401 on the feed</td><td>Wrong or expired token; header not in <code>Authorization:SSWS &lt;token&gt;</code> form; token created by an account that was deactivated or lost its admin role. Generate a new token and update the feed. <span class="tag ext">Not in doc</span></td></tr>
+    <tr><td>403 / no user data</td><td>Token creator lacks Read-Only Administrator (minimum) – the token inherits the creator's permissions.</td></tr>
+    <tr><td>Connection or "not found" errors</td><td>Hostname includes <code>https://</code>, uses a custom domain, or the wrong region (<code>okta.com</code> vs <code>okta-emea.com</code> vs <code>okta.com.au</code>).</td></tr>
+    <tr><td>Token works elsewhere but SecOps is blocked</td><td>Token is bound to an IP zone that doesn't contain the SecOps ranges – update the zone or use <b>Any IP</b>.</td></tr>
+    <tr><td>Rate-limit (429) messages</td><td>See <a href="#hostnames">section 6</a>; SecOps backs off exponentially. Ask Okta support for higher limits if persistent.</td></tr>
+    <tr><td>Events arrive but fields are empty</td><td>Check the parser's raw log vs the mapping tables; some event types only populate specific fields. Use the community forum or Google SecOps support for parser issues.</td></tr>
+    <tr><td>Okta ThreatInsight impacted by the zone</td><td>The zone was added as a trusted proxy or an exempt zone – remove it. See <a href="#okta-zone">3.2</a>.</td></tr>
+  </table>
+</section>
+
+<section id="checklist">
+  <h2>10. Go-live checklist</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox"> Dedicated Okta user created with <b>Read-Only Administrator</b> only</label></li>
+    <li><label><input type="checkbox"> (Optional) IP zone created: Gateway IPs only, no trusted proxies, not exempt from ThreatInsight, not "block"</label></li>
+    <li><label><input type="checkbox"> API token created by that user; stored in secrets manager; owner and rotation date recorded</label></li>
+    <li><label><input type="checkbox"> Feed <b>Okta</b> created (Third party API, correct regional hostname)</label></li>
+    <li><label><input type="checkbox"> Feed <b>Okta User Context</b> created</label></li>
+    <li><label><input type="checkbox"> Test sign-in visible in UDM Search</label></li>
+    <li><label><input type="checkbox"> User entity visible with department/manager populated</label></li>
+    <li><label><input type="checkbox"> Ingestion labels / asset namespace set per your SOC convention</label></li>
+    <li><label><input type="checkbox"> Alerting configured for feed failure; token-rotation runbook written</label></li>
+  </ul>
+</section>
+
+<section id="sources">
+  <h2>11. Sources and accuracy notes</h2>
+  <ul>
+    <li><a href="https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/okta">Collect Okta logs</a> – Google SecOps docs (Parser Version 24.0).</li>
+    <li><a href="https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/okta-user-context">Collect Okta User Context logs</a> – Google SecOps docs (Parser Version 14.0).</li>
+  </ul>
+  <div class="callout warn">
+    <strong>Things the Google pages do not state (verify in your tenant)</strong>
+    <ul>
+      <li>The Okta page does not list the exact Okta API endpoint, polling interval, or backfill window – none are configurable in the feed form.</li>
+      <li>Neither page mentions an Event Hook / webhook method; the documented method is the Third party API pull.</li>
+      <li>Neither page shows a literal log-type identifier such as <code>OKTA_USER_CONTEXT</code>; use the UI labels <b>Okta</b> and <b>Okta User Context</b>. (The Okta type is commonly referred to as <code>OKTA</code> in SecOps, but that string is not on the page.)</li>
+      <li>The two pages show different authentication header formats (see section 4).</li>
+      <li>The mapping tables here are abridged summaries – the Google pages hold the authoritative full tables, and parsers are updated over time (check the linked parser changelogs).</li>
+      <li>UI menu names can differ slightly by SecOps edition (SIEM-only vs unified platform).</li>
+    </ul>
+  </div>
+  <footer>Generated for the Okta-XAA project. Content reflects the Google SecOps documentation as read on 2026-12-08.</footer>
+</section>
+</main>
+</div>
+<script>
+  document.querySelectorAll('pre .copy').forEach(function(b){
+    b.addEventListener('click',function(){
+      var t=b.parentElement.querySelector('code').innerText;
+      navigator.clipboard.writeText(t).then(function(){b.textContent='Copied';setTimeout(function(){b.textContent='Copy'},1200)});
+    });
+  });
+</script>
+</body>
+</html>

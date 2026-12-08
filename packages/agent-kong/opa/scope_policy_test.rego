@@ -92,3 +92,44 @@ test_no_token_denied if {
   inp := {"request": {"http": {"method": "POST", "headers": {}, "parsed_body": {"method": "tools/call", "params": {"name": "list_orders"}}}}}
   mcp.decision.allow == false with input as inp
 }
+
+# ---- tokens issued by Okta's own authorization server: scopes in `scp`, the agent in `cid` -------------------------------
+
+okta_input(claims, body) := {"request": {"http": {
+  "method": "POST",
+  "headers": {"authorization": concat(" ", ["Bearer", jwt(claims)])},
+  "parsed_body": body,
+}}}
+
+test_okta_cid_identifies_the_agent if {
+  c := {"scp": ["orders:read"], "cid": "wlp-agent"}
+  mcp.decision == {"allow": true} with input as okta_input(c, {"method": "initialize"})
+  mcp.decision == {"allow": true} with input as okta_input(c, {"method": "tools/call", "params": {"name": "list_orders"}})
+}
+
+test_okta_token_without_write_scope_is_refused if {
+  c := {"scp": ["orders:read"], "cid": "wlp-agent"}
+  d := mcp.decision with input as okta_input(c, {"method": "tools/call", "params": {"name": "cancel_order"}})
+  d.allow == false
+  d.message == "Refused by policy: tool cancel_order requires scope orders:write"
+}
+
+test_client_id_wins_over_cid if {
+  c := {"scope": "orders:read", "client_id": "a", "cid": "b"}
+  d := mcp.decision with input as okta_input(c, {"method": "initialize"}) with data.retail.blocked_agents as ["a"]
+  d.allow == false
+  d.message == "Refused by policy: the agent is blocked"
+  mcp.decision == {"allow": true} with input as okta_input(c, {"method": "initialize"}) with data.retail.blocked_agents as ["b"]
+}
+
+test_okta_cid_can_be_blocked if {
+  c := {"scp": ["orders:read"], "cid": "wlp-agent"}
+  d := mcp.decision with input as okta_input(c, {"method": "initialize"}) with data.retail.blocked_agents as ["wlp-agent"]
+  d.allow == false
+  d.message == "Refused by policy: the agent is blocked"
+}
+
+test_token_with_no_agent_id_is_unidentified if {
+  d := mcp.decision with input as okta_input({"scp": ["orders:read"]}, {"method": "initialize"})
+  d.allow == false
+}

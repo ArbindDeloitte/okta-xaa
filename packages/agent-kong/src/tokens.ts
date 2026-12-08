@@ -40,3 +40,10 @@ export function tokensFor(session: { idToken?: string; retail?: { accessToken?: 
     accessToken: describeToken(session.retail?.accessToken),
   };
 }
+
+/** The token's `aud` claim as text (a list is joined with " | "), for messages that tell you what Kong's "Audience required" must equal. */
+export function audienceOf(claims: Record<string, unknown> | undefined): string {
+  const aud = claims?.aud;
+  if (Array.isArray(aud)) return aud.join(' | ');
+  return typeof aud === 'string' && aud ? aud : '(no aud claim)';
+}

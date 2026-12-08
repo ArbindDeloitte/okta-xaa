@@ -168,7 +168,7 @@ export function clearRuns() {
 }
 
 // ---- XAA trace -> hops ----------------------------------------------------------------------------
-type TraceStepLike = { step: number; title: string; status: 'ok' | 'error' | 'skipped'; ms?: number; detail?: string; data?: unknown; http?: HttpExchange };
+type TraceStepLike = { step: number; title: string; status: 'ok' | 'error' | 'skipped'; ms?: number; detail?: string; data?: unknown; http?: HttpExchange; authServer?: 'okta' };
 
 const pick = (o: unknown, keys: string[]) => {
   const out: Record<string, unknown> = {};
@@ -185,9 +185,15 @@ export function hopFromTraceStep(s: TraceStepLike, run?: StoredRun) {
   if (s.step === 2) {
     addHop({ kind: 'xaa-okta', title: s.title, ok, ms: s.ms, status, http: s.http, info: { result: s.detail, 'ID-JAG audience': claims?.aud, 'ID-JAG scope': claims?.scope, 'ID-JAG expires': iso(claims?.exp) } }, run);
   } else if (s.step === 3) {
+    // Retail Auth tokens carry `scope` (a string) and `client_id`; Okta-issued ones carry `scp` (an array) and `cid`
+    const scope = claims?.scope ?? (Array.isArray(claims?.scp) ? (claims!.scp as string[]).join(' ') : undefined);
     addHop({
       kind: 'xaa-retail', title: s.title, ok, ms: s.ms, status, http: s.http,
-      info: { result: s.detail, ...(claims ? { 'token scope': claims.scope, 'token audience': claims.aud, issuer: claims.iss, role: claims.role, client_id: claims.client_id, expires: iso(claims.exp) } : {}) },
+      info: {
+        ...(s.authServer === 'okta' ? { 'authorization server': 'Okta (custom authorization server)' } : {}),
+        result: s.detail,
+        ...(claims ? { 'token scope': scope, 'token audience': claims.aud, issuer: claims.iss, role: claims.role, client_id: claims.client_id ?? claims.cid, expires: iso(claims.exp) } : {}),
+      },
     }, run);
   } else if (s.step === 1) {
     addHop({ kind: 'local', title: s.title, ok, info: { detail: s.detail, ...pick(claims, ['email']) } }, run);

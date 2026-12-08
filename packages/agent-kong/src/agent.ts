@@ -50,8 +50,9 @@ const getAnthropic = () =>
     fetch: tracedLlmFetch(Boolean(cfg.llm.viaKong)), // records each LLM call for the live flow / history views
   }));
 
-async function connectMcp(accessToken: string): Promise<Client> {
-  if (!cfg.kong.mcpUrl) {
+/** `mcpUrl` is Kong's MCP route for this session (the default one, or the separate route for Okta-issued tokens). */
+async function connectMcp(accessToken: string, mcpUrl: string = cfg.kong.mcpUrl): Promise<Client> {
+  if (!mcpUrl) {
     throw new Error(
       'KONG_RETAIL_MCP_URL is not set. Finish creating the "New MCP server" (Passthrough) entity in Konnect for the ' +
         'Retail Portal, point it upstream at the real retail-portal /mcp, then put its Kong-exposed URL in .env.',
@@ -60,7 +61,7 @@ async function connectMcp(accessToken: string): Promise<Client> {
   let lastError = '';
   for (let attempt = 1; attempt <= 3; attempt++) {
     const client = new Client({ name: 'retail-agent-kong', version: '1.0.0' });
-    const transport = new StreamableHTTPClientTransport(new URL(cfg.kong.mcpUrl), {
+    const transport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
       requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
       fetch: tracedMcpFetch(true), // records each JSON-RPC request to Kong for the live flow / history views
     });
@@ -73,7 +74,7 @@ async function connectMcp(accessToken: string): Promise<Client> {
       if (/401|403|unauthori[sz]ed|forbidden|invalid_token/i.test(lastError)) throw new McpAuthError(lastError);
     }
   }
-  throw new Error(`Cannot reach the Kong-fronted MCP route at ${cfg.kong.mcpUrl} (3 attempts): ${lastError}`);
+  throw new Error(`Cannot reach the Kong-fronted MCP route at ${mcpUrl} (3 attempts): ${lastError}`);
 }
 
 /** One real one-token request through the same client (and route) the agent uses. For the pre-flight check. */
@@ -91,8 +92,8 @@ export async function pingLlm(): Promise<{ model: string }> {
 
 /** List the tools Kong exposes to this token (used to show governance in the UI; a scope/ACL-restricted
  * token may see fewer tools than the portal actually has, or none at all). */
-export async function listRetailTools(accessToken: string): Promise<ToolInfo[]> {
-  const mcp = await connectMcp(accessToken);
+export async function listRetailTools(accessToken: string, mcpUrl?: string): Promise<ToolInfo[]> {
+  const mcp = await connectMcp(accessToken, mcpUrl);
   try {
     const { tools } = await mcp.listTools();
     return tools.map((t) => ({ name: t.name, description: t.description ?? '' }));
@@ -106,11 +107,13 @@ export async function runAgent(opts: {
   userLabel: string;
   history: ChatMessage[];
   message: string;
+  /** Kong's MCP route for this session; omitted = the default route */
+  mcpUrl?: string;
 }): Promise<{ reply: string; toolCalls: ToolCall[]; tools: ToolInfo[] }> {
   if (!cfg.llm.configured) {
     throw new Error('ANTHROPIC_API_KEY (or BEDROCK_API_KEY) is not set. Add it to .env and restart.');
   }
-  const mcp = await connectMcp(opts.accessToken);
+  const mcp = await connectMcp(opts.accessToken, opts.mcpUrl);
   const toolCalls: ToolCall[] = [];
   try {
     const { tools: mcpTools } = await mcp.listTools();

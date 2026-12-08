@@ -71,6 +71,15 @@ export const cfg = {
     })(),
   },
 
+  // The OTHER authorization server a session can target: Okta's own custom authorization server, the one packages/xaa-probe
+  // tests (the ID-JAG is presented to it directly over RFC 7523, with private_key_jwt, instead of to Retail Auth). It reuses the
+  // probe's settings, so there is nothing new to configure; an unset issuer just leaves the option disabled in the UI.
+  oktaAs: {
+    issuer: trimSlash(env('AGENT_KONG_OKTA_AS_ISSUER', env('XAA_PROBE_TARGET_ISSUER', ''))),
+    /** RFC 8707 resource / audience for that server (its "Default Audience" in Okta). Optional. */
+    audience: env('AGENT_KONG_OKTA_AS_AUDIENCE', env('XAA_PROBE_AUDIENCE', '')),
+  },
+
   // The XAA target is still the Retail authorization server / Retail Portal -- unchanged from packages/agent.
   // This is what the ID-JAG audience and the minted access token's `aud` claim are about, regardless of which
   // URL the MCP call itself is actually sent to (see `kong` below).
@@ -109,6 +118,9 @@ export const cfg = {
   // forwarding. retail-portal itself is unchanged and unaware Kong is in front of it.
   kong: {
     mcpUrl: trimSlash(env('KONG_RETAIL_MCP_URL', '')),
+    // Optional: a SEPARATE Kong MCP server (a replica of the Retail one) whose auth strategy trusts Okta's own authorization server.
+    // Used only when the session chose Okta's server; unset = Okta-issued tokens go to the same route as everything else.
+    oktaMcpUrl: trimSlash(env('AGENT_KONG_OKTA_MCP_URL', '')),
   },
 
   llm: {

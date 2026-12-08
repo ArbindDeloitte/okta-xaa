@@ -14,7 +14,8 @@ import { listRetailTools, lockedTools, McpAuthError, pingLlm, runAgent, type Cha
 import { CHECKS, runPreflight } from './preflight.js';
 import { buildExchange } from './capture.js';
 import { tokensFor } from './tokens.js';
-import { agentSigningKey, oktaTokenEndpoint, performXaa, XaaError, type RetailAccess, type TraceStep } from './xaa.js';
+import { applySelection, asLabel, authServerList, mcpUrlOf, oktaAsAvailable, oktaRefusalAdvice, runProfile, selectionError, targetOf } from './selection.js';
+import { agentSigningKey, oktaTokenEndpoint, performXaa, XaaError, type RetailAccess, type TraceStep, type XaaTarget } from './xaa.js';
 import { addHop, clearRuns, finishRun, getRun, listRuns, liveTrace, startRun, stepsSince, subscribe, tally, withRun } from './trace.js';
 
 declare module 'express-session' {
@@ -28,6 +29,8 @@ declare module 'express-session' {
     tallySince?: number;
     /** Step 1/2/3 of the last token exchange (decoded claims only), so the panel can show them after a reload */
     xaaTrace?: Omit<TraceStep, 'http'>[];
+    /** which authorization server step 3 talks to; unset = Retail Auth (the original behaviour) */
+    authServer?: 'retail' | 'okta';
     tools?: ToolInfo[];
     history?: ChatMessage[];
   }
@@ -151,26 +154,16 @@ async function ensureRetailAccess(req: Request, trace: TraceStep[], force = fals
     const mark = trace.length;
     let access: RetailAccess;
     try {
-      access = await performXaa(tokens, trace, cfg.retail.profiles[profile].scopes);
+      access = await performXaa(tokens, trace, cfg.retail.profiles[profile].scopes, targetOf(req.session));
     } finally {
       // remember Step 1/2/3 (also when the exchange failed, so the failure stays visible) for the panel that shows them
       req.session.xaaTrace = stepsSince(trace, mark);
     }
     req.session.refreshToken = tokens.refreshToken;
     req.session.retail = access;
-    req.session.tools = await listRetailTools(access.accessToken);
+    req.session.tools = await listRetailTools(access.accessToken, mcpUrlOf(req.session));
     return access;
   });
-}
-
-/** Switch the session to the chosen access profile (or keep the current one). Changing profile starts a fresh conversation. */
-function applyProfile(req: Request, wanted: ProfileId | undefined): { profile: ProfileId; historyReset: boolean } {
-  const previous = req.session.profile ?? 'full';
-  const profile: ProfileId = wanted ?? previous;
-  req.session.profile = profile;
-  const historyReset = profile !== previous;
-  if (historyReset) req.session.history = [];
-  return { profile, historyReset };
 }
 
 const userLabelOf = (req: Request) => req.session.user?.email ?? req.session.user?.name ?? req.session.user?.sub;
@@ -194,9 +187,11 @@ app.get('/api/me', (req, res) => {
     lockedTools: s.retail ? lockedTools(s.tools ?? []) : [],
     profile: s.profile ?? 'full',
     profiles: profileList(),
+    authServer: s.authServer === 'okta' && oktaAsAvailable() ? 'okta' : 'retail',
+    authServers: authServerList(),
     model: cfg.llm.model,
     agentName: cfg.agentName,
-    kongMcpUrl: cfg.kong.mcpUrl || null,
+    kongMcpUrl: mcpUrlOf(s) || null,
     idTokenExpiresAt: s.idToken ? (decodeJwt(s.idToken).exp ?? 0) * 1000 : null,
     llmConfigured: cfg.llm.configured,
   });
@@ -210,13 +205,13 @@ app.get('/api/tokens', requireLogin, (req, res) => {
 });
 
 /** Run (or re-run) the XAA exchange without chatting, to show the flow and granted tools.
- * Body: { profile: "full" | "readonly" }. Switching profile starts a fresh conversation. */
+ * Body: { profile: "full" | "readonly", authServer: "retail" | "okta" }. Switching either starts a fresh conversation. */
 app.post('/api/xaa/connect', requireLogin, async (req, res) => {
-  const wanted = req.body?.profile;
-  if (wanted !== undefined && !isProfileId(wanted)) return void res.status(400).json({ error: 'invalid_profile', message: 'Unknown access profile', trace: [] });
-  const { profile, historyReset } = applyProfile(req, wanted);
+  const bad = selectionError(req.body);
+  if (bad) return void res.status(bad.status).json({ error: bad.error, message: bad.message, trace: [] });
+  const { profile, authServer, historyReset } = applySelection(req.session, req.body?.profile, req.body?.authServer);
   // Every call made while handling this request is recorded as a hop of this run (see trace.ts).
-  const run = startRun({ kind: 'connect', sid: req.sessionID, user: userLabelOf(req), profile: cfg.retail.profiles[profile].label, requestedScopes: cfg.retail.profiles[profile].scopes });
+  const run = startRun({ kind: 'connect', sid: req.sessionID, user: userLabelOf(req), profile: runProfile(profile, authServer), requestedScopes: cfg.retail.profiles[profile].scopes });
   await withRun(run, async () => {
     const trace = liveTrace<TraceStep>();
     try {
@@ -225,11 +220,14 @@ app.post('/api/xaa/connect', requireLogin, async (req, res) => {
       res.json({
         trace, scope: access.scope, role: access.role, expiresAt: access.expiresAt,
         tools: req.session.tools ?? [], lockedTools: lockedTools(req.session.tools ?? []),
-        profile, profileLabel: cfg.retail.profiles[profile].label, historyReset, runId: run.id,
+        profile, profileLabel: cfg.retail.profiles[profile].label, authServer, authServerLabel: asLabel(authServer), kongMcpUrl: mcpUrlOf(req.session) || null, historyReset, runId: run.id,
       });
     } catch (e) {
       finishRun(run, { error: (e as Error).message });
-      res.status(errorStatus(e)).json({ ...errorBody(e), trace, runId: run.id });
+      const body = errorBody(e);
+      // The exchange itself worked (a token was issued) but Kong refused it: with Okta's server that is expected until Kong trusts it.
+      if (authServer === 'okta' && e instanceof McpAuthError) body.message += oktaRefusalAdvice(body.message, req.session.retail?.claims);
+      res.status(errorStatus(e)).json({ ...body, trace, runId: run.id });
     }
   });
 });
@@ -240,7 +238,7 @@ app.post('/api/chat', requireLogin, async (req, res) => {
   const history = req.session.history ?? [];
   const userLabel = req.session.user?.email ?? req.session.user?.name ?? req.session.user?.sub ?? 'the signed-in user';
   const profile = cfg.retail.profiles[req.session.profile ?? 'full'];
-  const run = startRun({ kind: 'chat', sid: req.sessionID, user: userLabelOf(req), profile: profile.label, requestedScopes: profile.scopes, message });
+  const run = startRun({ kind: 'chat', sid: req.sessionID, user: userLabelOf(req), profile: runProfile(req.session.profile ?? 'full', req.session.authServer ?? 'retail'), requestedScopes: profile.scopes, message });
 
   await withRun(run, async () => {
     const trace = liveTrace<TraceStep>();
@@ -248,11 +246,11 @@ app.post('/api/chat', requireLogin, async (req, res) => {
       let access = await ensureRetailAccess(req, trace);
       let out;
       try {
-        out = await runAgent({ accessToken: access.accessToken, userLabel, history, message });
+        out = await runAgent({ accessToken: access.accessToken, userLabel, history, message, mcpUrl: mcpUrlOf(req.session) });
       } catch (e) {
         if (!(e instanceof McpAuthError)) throw e;
         access = await ensureRetailAccess(req, trace, true);
-        out = await runAgent({ accessToken: access.accessToken, userLabel, history, message });
+        out = await runAgent({ accessToken: access.accessToken, userLabel, history, message, mcpUrl: mcpUrlOf(req.session) });
       }
       req.session.history = [...history, { role: 'user' as const, content: message }, { role: 'assistant' as const, content: out.reply }].slice(-30);
       req.session.tools = out.tools;
@@ -321,11 +319,11 @@ app.post('/api/demo/reset', requireLogin, async (req, res) => {
 // makes are NOT recorded in the call history or the tally. See preflight.ts for what each check proves.
 const preflightRunning = new Set<string>();
 app.post('/api/preflight', requireLogin, async (req, res) => {
-  const wanted = req.body?.profile;
-  if (wanted !== undefined && !isProfileId(wanted)) return void res.status(400).json({ error: 'invalid_profile', message: 'Unknown access profile' });
+  const bad = selectionError(req.body);
+  if (bad) return void res.status(bad.status).json({ error: bad.error, message: bad.message });
   if (preflightRunning.has(req.sessionID)) return void res.status(409).json({ error: 'busy', message: 'A pre-flight check is already running.' });
   preflightRunning.add(req.sessionID);
-  const { profile, historyReset } = applyProfile(req, wanted);
+  const { profile, authServer, historyReset } = applySelection(req.session, req.body?.profile, req.body?.authServer);
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
   res.flushHeaders();
   const send = (event: string, data: unknown) => void res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -335,6 +333,8 @@ app.post('/api/preflight', requireLogin, async (req, res) => {
       {
         hasRefreshToken: Boolean(req.session.refreshToken),
         requestedScopes: cfg.retail.profiles[profile].scopes,
+        authServer: authServer === 'okta' ? { kind: 'okta', issuer: cfg.oktaAs.issuer } : { kind: 'retail', issuer: cfg.retail.authIssuer },
+        mcpUrl: mcpUrlOf(req.session),
         getAccess: async () => {
           const access = await ensureRetailAccess(req, [], true);
           // Okta may rotate the refresh token during the exchange: store it now, in case the browser closes the stream early
@@ -345,7 +345,7 @@ app.post('/api/preflight', requireLogin, async (req, res) => {
       },
       (r) => send('check', r),
     );
-    send('done', { ...summary, profile, profileLabel: cfg.retail.profiles[profile].label, historyReset });
+    send('done', { ...summary, profile, profileLabel: cfg.retail.profiles[profile].label, authServer, authServerLabel: asLabel(authServer), historyReset });
   } catch (e) {
     send('error', { message: (e as Error).message });
   } finally {
@@ -397,6 +397,7 @@ const server = app.listen(cfg.port, () => {
   console.log(`  Okta issuer   : ${cfg.okta.issuer}  (client ${cfg.okta.clientId}, ${cfg.okta.authMethod} -- same identity as packages/agent)`);
   console.log(`  Retail AS     : ${cfg.retail.authIssuer}`);
   console.log(`  Kong MCP route: ${cfg.kong.mcpUrl || '(not set! set KONG_RETAIL_MCP_URL once the Konnect MCP server entity exists)'}`);
+  if (cfg.kong.oktaMcpUrl) console.log(`  Okta MCP route: ${cfg.kong.oktaMcpUrl}  (used when Okta's authorization server is chosen${oktaAsAvailable() ? '' : '; but no Okta issuer is configured, so it is unused'})`);
   console.log(`  Sign-in scopes: ${cfg.okta.loginScopes}`);
   for (const [id, p] of Object.entries(cfg.retail.profiles)) console.log(`  Profile ${id.padEnd(8)}: ${p.scopes.join(' ')}`);
   if (process.env.AGENT_KONG_SCOPES) console.warn('  (AGENT_KONG_SCOPES is no longer used; set AGENT_KONG_FULL_SCOPES / AGENT_KONG_READONLY_SCOPES, or pick a profile in the UI)');

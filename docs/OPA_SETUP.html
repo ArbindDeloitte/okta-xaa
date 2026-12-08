@@ -61,10 +61,11 @@
   <div class="card step"><div class="n">2</div>
     <h2>Create the policy files</h2>
     <span class="where ssm">Run in: AWS SSM terminal on <b>kong-ai-gateway</b></span>
+    <div class="warn"><b>Already running OPA from an earlier version of these files?</b> Re-run only 2b and 2d (the policy and its tests), check Step 3 (the checksums change) and Step 4 (the tests must all pass), and then, instead of Step 5, restart OPA with <code class="i">sudo docker restart opa</code>. If any test fails, do not restart: the running OPA keeps its old, working policy until it is restarted.</div>
     <p>Paste these four blocks <b>one at a time</b>, waiting for the prompt to come back after each. Paste each block completely, including its last <code class="i">EOF</code> line. Do not edit anything inside them.</p>
     <p><b>2a.</b> Folder</p>
     <div class="code"><button class="copy" type="button" onclick="copyBlock('blk2', this)">Copy</button><pre><code id="blk2" data-lang="bash">sudo mkdir -p /opt/opa</code></pre></div>
-    <p><b>2b.</b> <code class="i">scope_policy.rego</code>: the rules (57 lines)</p>
+    <p><b>2b.</b> <code class="i">scope_policy.rego</code>: the rules (61 lines)</p>
     <div class="code"><button class="copy" type="button" onclick="copyBlock('blk3', this)">Copy</button><pre><code id="blk3" data-lang="bash">sudo tee /opt/opa/scope_policy.rego &gt; /dev/null &lt;&lt;'EOF'
 # Per-tool authorization for the Retail Portal MCP server, decided from the access token's scope claim.
 # Kong's `opa` policy sends the request (headers + parsed JSON-RPC body) here AFTER the OIDC auth strategy has
@@ -91,9 +92,13 @@ scopes contains s if {
 
 scopes contains s if some s in claims.scp
 
+# The calling agent: retail-auth puts it in `client_id`; Okta-issued tokens (Okta's own authorization server) use `cid`.
+# `client_id` wins when both exist, so tokens that worked before are decided exactly as before.
 agent := claims.client_id
 
-# Kill switch (like Kong UC4): put an agent client_id in data.retail.blocked_agents.
+agent := claims.cid if not claims.client_id
+
+# Kill switch (like Kong UC4): put an agent client_id (or Okta cid) in data.retail.blocked_agents.
 agent_blocked if agent in data.retail.blocked_agents
 
 # Only a single JSON-RPC object is understood; batches (arrays) and non-JSON bodies fall through to the default deny.
@@ -144,7 +149,7 @@ EOF
 }
 EOF
 </code></pre></div>
-    <p><b>2d.</b> <code class="i">scope_policy_test.rego</code>: 12 unit tests (94 lines)</p>
+    <p><b>2d.</b> <code class="i">scope_policy_test.rego</code>: 17 unit tests (135 lines)</p>
     <div class="code"><button class="copy" type="button" onclick="copyBlock('blk5', this)">Copy</button><pre><code id="blk5" data-lang="bash">sudo tee /opt/opa/scope_policy_test.rego &gt; /dev/null &lt;&lt;'EOF'
 package retail.mcp_test
 
@@ -240,6 +245,47 @@ test_no_token_denied if {
   inp := {"request": {"http": {"method": "POST", "headers": {}, "parsed_body": {"method": "tools/call", "params": {"name": "list_orders"}}}}}
   mcp.decision.allow == false with input as inp
 }
+
+# ---- tokens issued by Okta's own authorization server: scopes in `scp`, the agent in `cid` -------------------------------
+
+okta_input(claims, body) := {"request": {"http": {
+  "method": "POST",
+  "headers": {"authorization": concat(" ", ["Bearer", jwt(claims)])},
+  "parsed_body": body,
+}}}
+
+test_okta_cid_identifies_the_agent if {
+  c := {"scp": ["orders:read"], "cid": "wlp-agent"}
+  mcp.decision == {"allow": true} with input as okta_input(c, {"method": "initialize"})
+  mcp.decision == {"allow": true} with input as okta_input(c, {"method": "tools/call", "params": {"name": "list_orders"}})
+}
+
+test_okta_token_without_write_scope_is_refused if {
+  c := {"scp": ["orders:read"], "cid": "wlp-agent"}
+  d := mcp.decision with input as okta_input(c, {"method": "tools/call", "params": {"name": "cancel_order"}})
+  d.allow == false
+  d.message == "Refused by policy: tool cancel_order requires scope orders:write"
+}
+
+test_client_id_wins_over_cid if {
+  c := {"scope": "orders:read", "client_id": "a", "cid": "b"}
+  d := mcp.decision with input as okta_input(c, {"method": "initialize"}) with data.retail.blocked_agents as ["a"]
+  d.allow == false
+  d.message == "Refused by policy: the agent is blocked"
+  mcp.decision == {"allow": true} with input as okta_input(c, {"method": "initialize"}) with data.retail.blocked_agents as ["b"]
+}
+
+test_okta_cid_can_be_blocked if {
+  c := {"scp": ["orders:read"], "cid": "wlp-agent"}
+  d := mcp.decision with input as okta_input(c, {"method": "initialize"}) with data.retail.blocked_agents as ["wlp-agent"]
+  d.allow == false
+  d.message == "Refused by policy: the agent is blocked"
+}
+
+test_token_with_no_agent_id_is_unidentified if {
+  d := mcp.decision with input as okta_input({"scp": ["orders:read"]}, {"method": "initialize"})
+  d.allow == false
+}
 EOF
 </code></pre></div>
   </div>
@@ -251,9 +297,9 @@ EOF
     <div class="expect"><b>Expect these exact line counts and checksums:</b>
       <table>
         <tr><th>File</th><th>Lines</th><th>sha256</th></tr>
-        <tr><td>scope_policy.rego</td><td>57</td><td style="font:12px ui-monospace,Consolas,monospace;word-break:break-all">98e18492413963eb08c39dc70d815f98f62ce898e0380230b5f4a80676652b84</td></tr>
+        <tr><td>scope_policy.rego</td><td>61</td><td style="font:12px ui-monospace,Consolas,monospace;word-break:break-all">380da77002f37e991328a3d997856c1c86adcc00fd750f2c98accb29a3a35fdd</td></tr>
         <tr><td>data.json</td><td>15</td><td style="font:12px ui-monospace,Consolas,monospace;word-break:break-all">b59cbab72098a7f6bb9d4f2663df8c7283e52619f48e2d92dab34059ed0fb6e9</td></tr>
-        <tr><td>scope_policy_test.rego</td><td>94</td><td style="font:12px ui-monospace,Consolas,monospace;word-break:break-all">57a5c0dddff6a99756607de0adcb2b98099e826fa96566481d1b6f314d4bae27</td></tr>
+        <tr><td>scope_policy_test.rego</td><td>135</td><td style="font:12px ui-monospace,Consolas,monospace;word-break:break-all">d6f4b81dee891b6888735532357103cfeacc8ed426e3c7ec09c00fc0f79f9ab5</td></tr>
       </table>
       If a checksum differs, the paste was altered (often a terminal changing quotes or indentation). Re-paste that file's block from 2b/2c/2d.
     </div>
@@ -263,7 +309,7 @@ EOF
     <h2>Run the unit tests</h2>
     <span class="where ssm">Run in: AWS SSM terminal on <b>kong-ai-gateway</b></span>
     <div class="code"><button class="copy" type="button" onclick="copyBlock('blk7', this)">Copy</button><pre><code id="blk7" data-lang="bash">sudo docker run --rm -v /opt/opa:/policy:ro openpolicyagent/opa:1.23.0 test /policy -v</code></pre></div>
-    <div class="expect"><b>Expect:</b> twelve lines ending in <code class="i">PASS</code>, then <code class="i">PASS: 12/12</code>. The first run downloads the OPA image, which takes a few seconds.</div>
+    <div class="expect"><b>Expect:</b> one line per test, each ending in <code class="i">PASS</code>, then <code class="i">PASS: 17/17</code>. The first run downloads the OPA image, which takes a few seconds.</div>
     <p>If anything fails or errors, <b>stop here</b> and send me the full output. Do not continue until this is green.</p>
   </div>
 
