@@ -6,9 +6,29 @@ import Anthropic from '@anthropic-ai/sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { cfg } from './config.js';
+import { FULL_CATALOG } from './catalog.js';
+import { tracedLlmFetch, tracedMcpFetch } from './instrument.js';
 
 export type ToolInfo = { name: string; description: string };
-export type ToolCall = { name: string; args: unknown; result: string; isError: boolean; ms: number };
+/** `blocked` = Kong refused the call (HTTP 403 from its policy), as opposed to the tool itself failing. */
+export type ToolCall = { name: string; args: unknown; result: string; isError: boolean; ms: number; blocked?: boolean };
+
+/** Tools the agent knows about (src/catalog.ts) that the portal did not list for this token. Empty when the demo
+ * catalog is switched off. These are advertised to the model so a call can be attempted and refused by Kong. */
+export function lockedTools(live: ToolInfo[]): ToolInfo[] {
+  if (!cfg.llm.advertiseAllTools) return [];
+  const have = new Set(live.map((t) => t.name));
+  return FULL_CATALOG.filter((t) => !have.has(t.name)).map((t) => ({ name: t.name, description: t.description }));
+}
+
+/** Kong answers a policy refusal with HTTP 403 and {"message":"Refused by policy: ..."}; pull that message out. */
+function kongRefusal(e: unknown): string | undefined {
+  const err = e as { code?: unknown; message?: string };
+  if (err?.code !== 403) return undefined;
+  const raw = err.message ?? '';
+  const m = /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(raw);
+  return m ? m[1] : raw.replace(/^Streamable HTTP error: Error POSTing to endpoint:\s*/, '') || 'Forbidden';
+}
 export type ChatMessage = { role: 'user' | 'assistant'; content: string };
 
 export class McpAuthError extends Error {}
@@ -25,7 +45,10 @@ Guidelines:
 
 let anthropic: Anthropic | undefined;
 const getAnthropic = () =>
-  (anthropic ??= new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY?.trim() || process.env.BEDROCK_API_KEY?.trim() || undefined }));
+  (anthropic ??= new Anthropic({
+    apiKey: process.env.ANTHROPIC_API_KEY?.trim() || process.env.BEDROCK_API_KEY?.trim() || undefined,
+    fetch: tracedLlmFetch(Boolean(cfg.llm.viaKong)), // records each LLM call for the live flow / history views
+  }));
 
 async function connectMcp(accessToken: string): Promise<Client> {
   if (!cfg.kong.mcpUrl) {
@@ -39,6 +62,7 @@ async function connectMcp(accessToken: string): Promise<Client> {
     const client = new Client({ name: 'retail-agent-kong', version: '1.0.0' });
     const transport = new StreamableHTTPClientTransport(new URL(cfg.kong.mcpUrl), {
       requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
+      fetch: tracedMcpFetch(true), // records each JSON-RPC request to Kong for the live flow / history views
     });
     try {
       await client.connect(transport, { timeout: 10_000 });
@@ -50,6 +74,19 @@ async function connectMcp(accessToken: string): Promise<Client> {
     }
   }
   throw new Error(`Cannot reach the Kong-fronted MCP route at ${cfg.kong.mcpUrl} (3 attempts): ${lastError}`);
+}
+
+/** One real one-token request through the same client (and route) the agent uses. For the pre-flight check. */
+export async function pingLlm(): Promise<{ model: string }> {
+  if (!cfg.llm.configured) {
+    throw Object.assign(new Error('No model API key configured (ANTHROPIC_API_KEY or BEDROCK_API_KEY)'), { status: 401 });
+  }
+  // no retries: a pre-flight check should report a failure quickly, not wait through backoff
+  await getAnthropic().messages.create(
+    { model: cfg.llm.model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] },
+    { maxRetries: 0, timeout: 20_000 },
+  );
+  return { model: cfg.llm.model };
 }
 
 /** List the tools Kong exposes to this token (used to show governance in the UI; a scope/ACL-restricted
@@ -79,11 +116,15 @@ export async function runAgent(opts: {
     const { tools: mcpTools } = await mcp.listTools();
     const toolInfos = mcpTools.map((t) => ({ name: t.name, description: t.description ?? '' }));
 
-    const tools = mcpTools.map((t) => ({
+    const tools: Anthropic.Tool[] = mcpTools.map((t) => ({
       name: t.name,
       description: t.description ?? '',
       input_schema: t.inputSchema as Anthropic.Tool.InputSchema,
     }));
+    if (cfg.llm.advertiseAllTools) {
+      const have = new Set(tools.map((t) => t.name));
+      for (const t of FULL_CATALOG) if (!have.has(t.name)) tools.push({ name: t.name, description: t.description, input_schema: t.input_schema });
+    }
 
     const messages: Anthropic.MessageParam[] = [
       ...opts.history.map((m) => ({ role: m.role, content: m.content })),
@@ -118,15 +159,22 @@ export async function runAgent(opts: {
         const t0 = Date.now();
         let resultText = '';
         let isError = false;
+        let blocked = false;
         try {
           const r = await mcp.callTool({ name: block.name, arguments: block.input as Record<string, unknown> });
           resultText = (r.content as Array<{ type: string; text?: string }>).map((c) => c.text ?? '').join('\n');
           isError = Boolean(r.isError);
         } catch (e) {
-          resultText = JSON.stringify({ error: 'tool_call_failed', message: (e as Error).message });
+          const refusal = kongRefusal(e);
+          if (refusal !== undefined) {
+            blocked = true;
+            resultText = JSON.stringify({ error: 'blocked_by_kong', http_status: 403, message: refusal });
+          } else {
+            resultText = JSON.stringify({ error: 'tool_call_failed', message: (e as Error).message });
+          }
           isError = true;
         }
-        toolCalls.push({ name: block.name, args: block.input, result: resultText, isError, ms: Date.now() - t0 });
+        toolCalls.push({ name: block.name, args: block.input, result: resultText, isError, ms: Date.now() - t0, ...(blocked ? { blocked } : {}) });
         results.push({ type: 'tool_result', tool_use_id: block.id, content: resultText, is_error: isError });
       }
       messages.push({ role: 'user', content: results });

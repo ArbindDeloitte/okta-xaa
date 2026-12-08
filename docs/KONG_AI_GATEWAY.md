@@ -110,7 +110,53 @@ Then **remove the native per-tool ACLs** on the MCP server (Tools section / Defa
 - `tools/list` is not filtered, so the app's "tools Kong exposes" panel still lists every tool; a denied one fails at call time with the 403 message.
 
 ## 5. Test
-Set `AGENT_KONG_SCOPES=products:read inventory:read orders:read customers:read returns:read` (read-only), restart agent-kong, **Run Direct XAA**:
+In the agent-kong UI pick **Read-only** (`orders:read products:read`) under "Access for this session", then **Run Direct XAA**:
 - "Which orders are still processing?" -> allowed (`list_orders` needs `orders:read`)
-- "Cancel order SO-10005" -> 403 `Refused by policy: tool cancel_order requires scope orders:write` (shown in the tool-call accordion)
-Remove the override (full scopes) and the same cancel request goes through. Kong's expected results: no token 401, tampered token 401, wrong audience 403, OPA unreachable 500.
+- "Cancel order SO-10005" -> the tool call shows a red "BLOCKED BY KONG POLICY · 403" chip with `Refused by policy: tool cancel_order requires scope orders:write`
+Pick **Full access** and **Reconnect**: the same cancel request goes through. Kong's expected results: no token 401, tampered token 401, wrong audience 403, OPA unreachable 500.
+
+The portal hides write tools from a read-only token, so the model would never attempt `cancel_order` by itself. agent-kong keeps the portal's full tool list in `packages/agent-kong/src/catalog.ts` and offers it to the model (`AGENT_KONG_ADVERTISE_ALL_TOOLS=false` turns this off), which is what lets the call reach Kong. Profiles are configurable with `AGENT_KONG_FULL_SCOPES` / `AGENT_KONG_READONLY_SCOPES`.
+
+### Pre-flight check (run it before the client arrives)
+The **Pre-flight check** button in the agent-kong sidebar opens a checklist that fills in live. Run it a few minutes before a demo: it finds a dead component while you can still fix it. It is "Connect, plus verify": it runs a fresh token exchange for the selected access profile, so afterwards the session is connected. Nothing is changed, and none of its calls appear in the history or the tally.
+
+| Check | What it proves | Typical fix when it fails |
+|---|---|---|
+| Okta is reachable | Okta's discovery document answers | `OKTA_ISSUER` |
+| Your sign-in can be exchanged | the session has a refresh token | sign out and in again |
+| Cross App Access exchange | a fresh Okta -> ID-JAG -> Retail token works (warns if fewer scopes were granted than asked) | XAA connection in Okta, user assignment |
+| Authorization server and keys | retail-auth metadata and JWKS answer | retail-auth service, `RETAIL_AUTH_ISSUER` |
+| Retail Portal is up | its public resource metadata answers (warns if the resource differs from the token audience) | portal service, Caddy |
+| MCP route is up and demands a token | Kong answers 401 without a token (warns if it answers 200: auth not enforced) | Konnect MCP server base path `/mcp`, Strip path OFF |
+| Kong accepts the access token | a token just issued by retail-auth is not rejected (401) | auth strategy issuer, audience, JWKS |
+| OPA policy is deciding | a `tools/call` for a tool that does not exist is refused with "not known to this policy". Only OPA can say that, and the call never reaches the portal | `sudo docker ps` for `opa` on the Kong box; policy host `172.17.0.1`, port `8181`; policy attached to the MCP server |
+| Kong forwards allowed calls | `initialize` is forwarded to the portal and answered (catches Strip path / Preserve host mistakes) | upstream URL bare host, Strip path OFF, Preserve host OFF |
+| Model answers through the gateway | a real one-token request to the LLM route succeeds | Bedrock key in Konnect, model alias `claude-haiku`, base URL ends `/ai` |
+
+OPA listens only on the Kong box's Docker bridge, so the app cannot reach it directly; the unknown-tool probe through Kong is how it is tested. The only tool call the check ever sends is that probe. Code: `src/preflight.ts` (the checks) and `POST /api/preflight` in `src/index.ts` (streams progress as events).
+
+### Tokens panel (show a client exactly what is exchanged)
+The last panel in the agent-kong sidebar shows the signed-in user's own tokens, each with **Copy** and **Decode** (header and claims) and a live expiry countdown:
+- **ID token**: the user's Okta sign-in token (available right after sign-in).
+- **XAA token (ID-JAG)**: the identity assertion Okta issues in the token exchange (available after Run Direct XAA).
+- **Access token**: the Retail Portal token that Kong and the portal check (available after Run Direct XAA).
+
+The full token text stays hidden on screen until **Reveal** is pressed (Copy works either way), so a shared screen does not leak one by accident. The **refresh token is deliberately not offered**: it is long-lived and much more powerful than these. The tokens come from `GET /api/tokens`, which returns only the calling session's own tokens, signed-in users only, never cached. They are never written to the call history (that masks them, see below). Paste a copied token into jwt.io, or use it as `$TOKEN` in a cURL copied from the request viewer, to replay a call. They are real credentials that expire (ID-JAG 5 min, access token 10 min, ID token about an hour), but treat what is on screen as sensitive.
+
+### Live call flow and call history
+The agent app records every call it makes and draws how each request flowed:
+- **Live panel** (right side of the main page, "Flow" button toggles it): updates as the calls happen. A sequence diagram of Agent, Okta, Retail Auth, Kong, OPA, Portal and Claude, with numbered arrows and the values of each step (scopes, tool and arguments, HTTP status, Kong headers, token counts, timings).
+- **`/view`** (for example `https://agentkong.<host>/view`): every stored call, newest first, with filters (type, outcome), live updates, and the same diagram per call. Blocked calls are flagged. Signed-in users only.
+- **What is real and what is inferred:** the token exchanges, LLM requests and MCP requests are observed (status, timings, Kong's `x-kong-*` headers). What happens inside Kong is inferred from the response and drawn dashed: a 401 means the auth strategy rejected the token (OPA not asked); a 403 `Refused by policy...` means OPA denied; a 2xx with `x-kong-upstream-latency` means OPA allowed and Kong forwarded it.
+- **View the exact request and response:** every step that made an HTTP call (token exchanges, LLM requests, MCP requests to Kong, the demo reset) has a **⇄** button, and the stepper's caption has the same one. It opens the exact request that was sent and the exact response that came back: start line, every header, body (JSON pretty-printed, form fields one per line), with **Copy** and **Copy as cURL** (a masked token becomes `$TOKEN`). Kong's own headers (`x-kong-request-id`, `x-kong-upstream-latency`, ...) are in the response. Grey header lines are added by the HTTP client when it sends (Host, Content-Length).
+- **Secrets are masked when the call is recorded**, not just when it is shown, so a token is never kept in the history. Masked: the `Authorization`, `X-Api-Key`, `Cookie` and `Set-Cookie` headers; the fields `access_token`, `refresh_token`, `id_token`, `client_secret`, `client_assertion`, `assertion`, `subject_token`, `actor_token`, `api_key`, `password`, `secret` in JSON and form bodies at any depth; and anything shaped like a JWT, wherever it appears. A masked value reads `<redacted JWT, 903 chars>`, and the viewer lists which values were masked. Everything else is exactly as sent/received. To make the real tokens readable (a demo where you want to show them), start the server with `AGENT_KONG_SHOW_SECRETS=true`; it is off by default and must not be left on, because the history is shared with every signed-in user.
+- **Storage:** in memory only, newest 200 runs (`AGENT_KONG_MAX_RUNS`), lost on restart, "Clear history" on `/view`. Each body is cut at 20,000 characters. Token claims (scope, audience, role) are kept, because they are the point of the demo.
+- Code: `src/trace.ts` (store + live stream), `src/instrument.ts` and `src/xaa.ts` (record the calls), `src/capture.ts` (the exact exchange and the masking), `public/flow.js` (diagram and viewer), `public/view.html`.
+
+To test OPA without the UI (token read from OPA's decision log, run on the Kong box):
+```bash
+TOKEN=$(sudo docker logs opa --tail 50 2>&1 | grep -o 'Bearer [A-Za-z0-9._-]*' | tail -n1 | cut -d' ' -f2)
+curl -i -X POST http://localhost:8000/mcp -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cancel_order","arguments":{}}}'
+```

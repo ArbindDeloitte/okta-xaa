@@ -51,6 +51,14 @@ export const cfg = {
 
   okta: {
     issuer: trimSlash(env('OKTA_ISSUER')),
+    // Scopes requested at sign-in. `groups` makes Okta add the user's groups to the ID token (the "Groups claim filter" on the
+    // app's Sign On tab decides which). `offline_access` gives the refresh token Cross App Access needs. If Okta rejects a scope
+    // (invalid_scope at sign-in), remove it here, e.g. AGENT_KONG_LOGIN_SCOPES="openid profile email offline_access".
+    loginScopes: ((): string => {
+      const v = env('AGENT_KONG_LOGIN_SCOPES', 'openid profile email offline_access groups').split(/\s+/).filter(Boolean);
+      if (!v.includes('openid')) throw new Error('AGENT_KONG_LOGIN_SCOPES must include "openid"');
+      return [...new Set(v)].join(' ');
+    })(),
     clientId: env('AGENT_CLIENT_ID'),
     clientSecret: authMethod === 'client_secret' ? env('AGENT_CLIENT_SECRET') : undefined,
     authMethod: authMethod as 'client_secret' | 'private_key_jwt',
@@ -73,14 +81,25 @@ export const cfg = {
     resource: trimSlash(env('AGENT_KONG_RETAIL_RESOURCE', env('RETAIL_RESOURCE', 'http://localhost:3001'))),
     clientId: env('RETAIL_AGENT_CLIENT_ID', 'agent-at-retail'),
     clientSecret: env('RETAIL_AGENT_CLIENT_SECRET', 'change-me-retail-secret'),
-    // AGENT_KONG_SCOPES narrows what THIS app asks Okta for (e.g. "orders:read products:read" to demo Kong/OPA denying
-    // cancel_order) without touching the Ops Agent, which keeps using RETAIL_SCOPES.
-    scopes: env(
-      'AGENT_KONG_SCOPES',
-      env('RETAIL_SCOPES', 'products:read inventory:read orders:read customers:read orders:write returns:read returns:write'),
-    )
-      .split(/\s+/)
-      .filter(Boolean),
+    // Two access profiles the user picks in the UI before connecting. The scopes are what this app asks Okta for;
+    // Okta's XAA connection and the retail auth server may narrow them further.
+    //   full     : everything (defaults to RETAIL_SCOPES, same as the Ops Agent)
+    //   readonly : orders:read + products:read, used to demo Kong/OPA refusing cancel_order
+    profiles: {
+      full: {
+        label: 'Full access',
+        scopes: env(
+          'AGENT_KONG_FULL_SCOPES',
+          env('RETAIL_SCOPES', 'products:read inventory:read orders:read customers:read orders:write returns:read returns:write'),
+        )
+          .split(/\s+/)
+          .filter(Boolean),
+      },
+      readonly: {
+        label: 'Read-only',
+        scopes: env('AGENT_KONG_READONLY_SCOPES', 'orders:read products:read').split(/\s+/).filter(Boolean),
+      },
+    },
   },
 
   // Where the MCP tool call itself is actually sent: Kong Gateway's passthrough route for the Retail Portal
@@ -100,5 +119,11 @@ export const cfg = {
       : env('AGENT_MODEL_ID', env('ANTHROPIC_MODEL', 'claude-opus-5-5')),
     configured: Boolean(process.env.ANTHROPIC_API_KEY?.trim() || process.env.ANTHROPIC_AUTH_TOKEN?.trim() || process.env.BEDROCK_API_KEY?.trim()),
     maxToolRounds: Number(env('AGENT_KONG_MAX_TOOL_ROUNDS', '8')),
+    // Demo: also offer the model the portal's full tool catalog (src/catalog.ts), so a read-only token's agent still
+    // tries cancel_order and Kong's policy visibly refuses it. Set to false to offer only what the portal lists.
+    advertiseAllTools: env('AGENT_KONG_ADVERTISE_ALL_TOOLS', 'true') !== 'false',
   },
 };
+
+export type ProfileId = keyof typeof cfg.retail.profiles;
+export const isProfileId = (v: unknown): v is ProfileId => typeof v === 'string' && Object.hasOwn(cfg.retail.profiles, v);

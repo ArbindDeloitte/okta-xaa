@@ -10,7 +10,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { env, trimSlash } from './env.js';
 import { buildPrincipal, getAudit, listKnownUsers, recordAudit, ROLE_SCOPES, SCOPES, type Principal } from './governance.js';
 import { tools, invokeTool } from './tools.js';
-import { customers, inventory, orders, products, returns } from './data.js';
+import { customers, inventory, orders, products, resetDemoData, returns } from './data.js';
 
 const PORT = Number(env('PORTAL_PORT', '3001'));
 const RESOURCE = trimSlash(env('RETAIL_RESOURCE', `http://localhost:${PORT}`));
@@ -170,6 +170,20 @@ app.post('/api/tools/:name', requireBearer, express.json(), (req, res) => {
   if (r.ok) return void res.json(r.data);
   const status = r.code === 'insufficient_scope' || r.code === 'forbidden_for_role' ? 403 : r.code === 'not_found' ? 404 : 400;
   res.status(status).json({ error: r.code, message: r.error });
+});
+
+// Demo helper: restore the sample orders/returns to their startup state (un-cancel orders, drop new RMAs) so a demo
+// can be repeated. Not an MCP tool, so agents never see it. Needs a valid token whose effective scopes include
+// orders:write (i.e. a write-capable session such as agent-kong's "Full access"), and is written to the audit log.
+app.post('/api/demo/reset', requireBearer, (req, res) => {
+  const p = req.principal!;
+  if (!p.effectiveScopes.includes('orders:write')) {
+    recordAudit({ via: 'rest', user: p.label, role: p.role, clientId: p.clientId, tool: 'demo-reset', decision: 'deny', reason: 'token lacks scope orders:write' });
+    return void res.status(403).json({ error: 'insufficient_scope', message: 'Resetting the demo data needs the orders:write scope.' });
+  }
+  const restored = resetDemoData();
+  recordAudit({ via: 'rest', user: p.label, role: p.role, clientId: p.clientId, tool: 'demo-reset', decision: 'allow', reason: `restored ${restored.orders} orders, ${restored.returns} returns` });
+  res.json({ ok: true, restored });
 });
 
 // ---- admin console (demo; loopback only unless PORTAL_CONSOLE_PUBLIC=true) ------------------

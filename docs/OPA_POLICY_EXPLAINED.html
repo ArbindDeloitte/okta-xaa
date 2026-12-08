@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How the OPA scope policy works</title>
+<style>
+  :root { --ink:#1b2430; --muted:#5a6675; --line:#d9dee5; --bg:#f6f7f9; --card:#fff; --accent:#01a982; --deny:#b42318; --allow:#067647; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 36px 20px 90px; }
+  h1 { font-size: 28px; margin: 0 0 6px; }
+  h2 { font-size: 20px; margin: 0 0 10px; }
+  h3 { font-size: 15px; margin: 16px 0 6px; }
+  .lede { color: var(--muted); font-size: 16px; margin: 0 0 24px; max-width: 760px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:20px 22px; margin:0 0 18px; }
+  .toc { display:flex; flex-wrap:wrap; gap:8px; margin: 0 0 22px; }
+  .toc a { font-size:13px; padding:4px 12px; border:1px solid var(--line); background:var(--card); border-radius:999px; color:var(--ink); text-decoration:none; }
+  .toc a:hover { border-color:var(--accent); }
+  code { background:#eef1f5; padding:1px 5px; border-radius:4px; font:13px ui-monospace, Consolas, "Courier New", monospace; }
+  pre { margin:0; background:#16202c; color:#e6edf3; border-radius:8px; padding:14px 16px; overflow:auto; font:13px/1.5 ui-monospace, Consolas, "Courier New", monospace; }
+  pre code { background:none; padding:0; color:inherit; }
+  table { border-collapse:collapse; width:100%; margin:10px 0; font-size:14px; }
+  th, td { text-align:left; border:1px solid var(--line); padding:7px 10px; vertical-align:top; }
+  th { background:#eef1f5; }
+  .tag { font-size:11px; font-weight:700; padding:1px 8px; border-radius:999px; }
+  .tag.read { background:#e3f6ee; color:#06694d; }
+  .tag.write { background:#fde8e6; color:var(--deny); }
+  .allow { color:var(--allow); font-weight:700; }
+  .deny { color:var(--deny); font-weight:700; }
+  .flow { display:flex; flex-wrap:wrap; align-items:stretch; gap:6px; margin:14px 0; }
+  .box { flex:1 1 130px; border:1px solid var(--line); border-radius:8px; padding:10px 12px; background:#fbfcfd; font-size:13px; }
+  .box b { display:block; font-size:13.5px; margin-bottom:2px; }
+  .box.opa { border-color:var(--accent); background:#f1faf7; }
+  .arrow { align-self:center; color:var(--muted); font-size:18px; }
+  .note { border-left:4px solid var(--accent); background:#f1faf7; padding:9px 14px; border-radius:0 6px 6px 0; margin:12px 0; }
+  .warn { border-left:4px solid #d98200; background:#fff7e8; padding:9px 14px; border-radius:0 6px 6px 0; margin:12px 0; }
+  details { margin: 10px 0; }
+  summary { cursor:pointer; font-weight:600; }
+  ol, ul { margin: 6px 0 6px 22px; padding:0; }
+  li { margin: 3px 0; }
+  .num { display:inline-block; min-width:22px; height:22px; line-height:22px; text-align:center; border-radius:50%; background:var(--ink); color:#fff; font-size:12px; font-weight:700; margin-right:6px; }
+  .small { font-size:13px; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>How the OPA scope policy works</h1>
+  <p class="lede">When an AI agent calls a tool on the HPE Order Portal, Kong Gateway asks a small policy engine (Open Policy Agent, "OPA") whether the access token's <b>scopes</b> allow that specific tool. If not, Kong refuses the call before it reaches the portal.</p>
+
+  <nav class="toc">
+    <a href="#big-picture">Big picture</a>
+    <a href="#layers">Where it fits</a>
+    <a href="#files">The three files</a>
+    <a href="#data">The tool-to-scope table</a>
+    <a href="#input">What OPA receives</a>
+    <a href="#rules">The rules</a>
+    <a href="#examples">Examples</a>
+    <a href="#kong">How Kong calls it</a>
+    <a href="#tests">Tests</a>
+    <a href="#change">Changing it</a>
+    <a href="#limits">Limits</a>
+    <a href="#source">Full policy</a>
+  </nav>
+
+  <div class="card" id="big-picture">
+    <h2>The big picture</h2>
+    <p>Every call an agent makes passes through Kong. Kong does two checks, in this order:</p>
+    <div class="flow">
+      <div class="box"><b>1. Agent</b>sends a tool call with its access token</div>
+      <div class="arrow">&rarr;</div>
+      <div class="box"><b>2. Kong: auth strategy</b>checks the token is genuine: signature, issuer, audience, expiry. No token or a bad one gives <span class="deny">401</span>. OPA is not asked.</div>
+      <div class="arrow">&rarr;</div>
+      <div class="box opa"><b>3. Kong asks OPA</b>sends the request. OPA answers allow or deny with a reason.</div>
+      <div class="arrow">&rarr;</div>
+      <div class="box"><b>4. Result</b><span class="allow">Allow:</span> forwarded to the portal.<br><span class="deny">Deny:</span> Kong returns 403 and OPA's message.</div>
+    </div>
+    <p>The auth strategy answers <i>"is this token real?"</i> The OPA policy answers <i>"may this token call this tool?"</i> The policy never checks signatures, because Kong has already done that.</p>
+  </div>
+
+  <div class="card" id="layers">
+    <h2>Where it fits among the other controls</h2>
+    <p>Access to the order portal is decided in layers. OPA is the gateway layer, and it works even if a layer behind it is bypassed.</p>
+    <table>
+      <tr><th>Layer</th><th>Who</th><th>What it decides</th></tr>
+      <tr><td>1. Okta Cross App Access</td><td>Okta</td><td>Which scopes this agent may ever receive for the portal.</td></tr>
+      <tr><td>2. Retail authorization server</td><td>retail-auth</td><td>Issues the access token with the granted scopes (and the user's role).</td></tr>
+      <tr><td><b>3. Kong + OPA scope policy</b></td><td>Kong gateway</td><td><b>Which tools those scopes unlock. This page.</b></td></tr>
+      <tr><td>4. Retail portal</td><td>The app itself</td><td>Hides tools the token has no scope for, and re-checks scope and role on each call.</td></tr>
+    </table>
+    <div class="note">In the demo, layer 4 hides <code>cancel_order</code> from a read-only token, so the agent would never try it. The agent therefore keeps a copy of the full tool list. When it tries <code>cancel_order</code> anyway, layer 3 refuses the call. That is what the red "Blocked by Kong policy" chip shows.</div>
+  </div>
+
+  <div class="card" id="files">
+    <h2>The three files</h2>
+    <p>All three live in <code>packages/agent-kong/opa/</code> and are copied to <code>/opt/opa/</code> on the Kong box.</p>
+    <table>
+      <tr><th>File</th><th>What it is</th><th>Change it when</th></tr>
+      <tr><td><code>scope_policy.rego</code></td><td>The rules (the logic). Package <code>retail.mcp</code>, 57 lines.</td><td>The way decisions are made must change.</td></tr>
+      <tr><td><code>data.json</code></td><td>The facts: which scope each tool needs, and which agents are blocked.</td><td>You add a tool, change a tool's scope, or block an agent. Most changes are only here.</td></tr>
+      <tr><td><code>scope_policy_test.rego</code></td><td>12 automated tests that check the rules.</td><td>You change the rules. Run the tests before deploying.</td></tr>
+    </table>
+  </div>
+
+  <div class="card" id="data">
+    <h2>The tool-to-scope table</h2>
+    <p>This is <code>data.json</code>. A tool call is allowed only if the token's scopes include the scope listed for that tool. This table is generated from the file, so it is always the real one.</p>
+    <table>
+      <tr><th>Tool</th><th>Scope it needs</th><th>Type</th></tr>
+      <tr><td><code>search_products</code></td><td><code>products:read</code></td><td><span class="tag read">read</span></td></tr>
+<tr><td><code>check_inventory</code></td><td><code>inventory:read</code></td><td><span class="tag read">read</span></td></tr>
+<tr><td><code>list_orders</code></td><td><code>orders:read</code></td><td><span class="tag read">read</span></td></tr>
+<tr><td><code>get_order</code></td><td><code>orders:read</code></td><td><span class="tag read">read</span></td></tr>
+<tr><td><code>get_customer</code></td><td><code>customers:read</code></td><td><span class="tag read">read</span></td></tr>
+<tr><td><code>cancel_order</code></td><td><code>orders:write</code></td><td><span class="tag write">write</span></td></tr>
+<tr><td><code>create_return</code></td><td><code>returns:write</code></td><td><span class="tag write">write</span></td></tr>
+<tr><td><code>list_returns</code></td><td><code>returns:read</code></td><td><span class="tag read">read</span></td></tr>
+    </table>
+    <p class="small">Two tools can share a scope: <code>list_orders</code> and <code>get_order</code> both need <code>orders:read</code>. A tool that is not in this table is refused, so a new tool is blocked until someone adds it here on purpose.</p>
+    <p>The same file holds <code>blocked_agents</code>, currently empty. An agent's <code>client_id</code> placed there is refused for everything, even with every scope. It works as a kill switch.</p>
+  </div>
+
+  <div class="card" id="input">
+    <h2>What OPA receives, and what it answers</h2>
+    <h3>Input from Kong (trimmed to what the policy reads)</h3>
+    <pre><code>{
+  "input": {
+    "request": {
+      "http": {
+        "method": "POST",
+        "path": "/mcp",
+        "headers": {
+          "authorization": "Bearer eyJhbGciOi...",      // the access token Kong already validated
+          "content-type": "application/json"
+        },
+        "parsed_body": {                                  // the JSON-RPC message, parsed by Kong
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/call",
+          "params": { "name": "cancel_order", "arguments": { "order_id": "SO-10005" } }
+        }
+      }
+    }
+  }
+}</code></pre>
+    <p class="small">Kong sends this because the policy has <i>Include parsed JSON body in OPA input</i> turned on. Without it the policy cannot see which tool is being called, and every call is denied.</p>
+
+    <h3>What the policy reads from the token</h3>
+    <p>The policy decodes the token (no signature check) and uses these claims:</p>
+    <pre><code>{
+  "scope": "orders:read products:read",     // space-separated string (retail-auth). Okta tokens use "scp": [...]
+  "client_id": "0oa15vur0mzBtAu3j1d8",       // the agent. Used for the block list.
+  "role": "manager",
+  "iss": "https://auth.3.17.100.182.sslip.io",
+  "aud": "https://portal.3.17.100.182.sslip.io/mcp",
+  "exp": 1796637238
+}</code></pre>
+
+    <h3>Answer from OPA</h3>
+    <pre><code>{ "allow": true }
+
+{
+  "allow": false,
+  "status": 403,
+  "message": "Refused by policy: tool cancel_order requires scope orders:write"
+}</code></pre>
+    <p>On a deny, Kong sends the <code>status</code> and <code>message</code> back to the caller as the HTTP response.</p>
+  </div>
+
+  <div class="card" id="rules">
+    <h2>The rules, in the order they are checked</h2>
+    <p>The policy works top to bottom and uses the first rule that applies. "Identified agent" means the token decoded and carries a <code>client_id</code>.</p>
+    <table>
+      <tr><th style="width:36px">#</th><th>Rule in the policy</th><th>When it applies</th><th>Result</th></tr>
+      <tr><td><span class="num">1</span></td><td><code>agent_blocked</code></td><td>The token's <code>client_id</code> is in <code>blocked_agents</code>. Checked first, for every kind of request.</td><td class="deny">Deny 403 &ldquo;Refused by policy: the agent is blocked&rdquo;</td></tr>
+      <tr><td><span class="num">2</span></td><td><code>other_method</code></td><td>A JSON-RPC message that is not a tool call (<code>initialize</code>, <code>tools/list</code>, notifications, ping), from an identified agent.</td><td class="allow">Allow</td></tr>
+      <tr><td><span class="num">3</span></td><td><code>stream_request</code></td><td>A <code>GET</code> or <code>DELETE</code> (opening or closing the event stream), from an identified agent.</td><td class="allow">Allow</td></tr>
+      <tr><td><span class="num">4</span></td><td><code>tool_permitted</code></td><td>A <code>tools/call</code> whose tool needs a scope the token has. Scopes match as whole words.</td><td class="allow">Allow</td></tr>
+      <tr><td><span class="num">5</span></td><td><code>required</code></td><td>A <code>tools/call</code> for a known tool, but the token lacks the scope.</td><td class="deny">Deny 403 &ldquo;Refused by policy: tool &lt;tool&gt; requires scope &lt;scope&gt;&rdquo;</td></tr>
+      <tr><td><span class="num">6</span></td><td><code>tool</code></td><td>A <code>tools/call</code> for a tool that is not in <code>data.json</code>.</td><td class="deny">Deny 403 &ldquo;Refused by policy: tool &lt;tool&gt; is not known to this policy&rdquo;</td></tr>
+      <tr><td><span class="num">&bull;</span></td><td><code>default</code></td><td>Nothing above matched: a batch (JSON array) body, a body that is not JSON, or a non-tool message or GET/DELETE from a token that cannot be identified (unreadable, or no <code>client_id</code>). A <code>tools/call</code> with an unreadable token has no scopes, so it ends at rule 5 or 6 instead.</td><td class="deny">Deny 403 &ldquo;Refused by policy: no rule allows this request&rdquo;</td></tr>
+    </table>
+    <h3>Design choices worth knowing</h3>
+    <ul>
+      <li><b>Deny by default.</b> Anything the rules do not clearly allow is refused.</li>
+      <li><b>Whole-word scope matching.</b> The token's <code>scope</code> string is split on spaces, so <code>orders:readonly</code> does not count as <code>orders:read</code>.</li>
+      <li><b>Both token styles.</b> The retail auth server writes <code>scope</code> as one string; Okta-issued tokens use a <code>scp</code> array. The policy accepts either.</li>
+      <li><b>Batches are refused.</b> A single message is checked precisely. A JSON array could hide a forbidden call among allowed ones, so arrays fall through to the default deny.</li>
+      <li><b>No role or user logic.</b> The decision depends only on the token's scopes and the agent's <code>client_id</code>.</li>
+    </ul>
+  </div>
+
+  <div class="card" id="examples">
+    <h2>Worked examples</h2>
+    <h3>A read-only session asks to cancel an order</h3>
+    <ol>
+      <li>The user picks <b>Read-only</b>. Okta grants <code>orders:read products:read</code> and the token carries exactly those scopes.</li>
+      <li>The agent sends <code>tools/call</code> for <code>cancel_order</code>.</li>
+      <li>Kong validates the token. It is genuine, so the request goes on.</li>
+      <li>Kong sends the request to OPA. The policy looks up <code>cancel_order</code> in the table and finds it needs <code>orders:write</code>. The token does not have it.</li>
+      <li>OPA answers <i>deny</i> with the message. Kong returns <span class="deny">403</span>, and the portal never sees the call.</li>
+      <li>The agent reports the permission limit to the user.</li>
+    </ol>
+    <table>
+      <tr><th>Situation</th><th>Result</th></tr>
+      <tr><td>Read-only token calls <code>list_orders</code> or <code>get_order</code></td><td class="allow">Allow (<code>orders:read</code>)</td></tr>
+      <tr><td>Read-only token calls <code>cancel_order</code></td><td class="deny">Deny: requires scope orders:write</td></tr>
+      <tr><td>Full-access token calls <code>cancel_order</code></td><td class="allow">Allow (the portal then runs its own rules, for example only processing orders can be cancelled)</td></tr>
+      <tr><td>Any valid token asks for the tool list (<code>tools/list</code>)</td><td class="allow">Allow. The policy does not filter the list.</td></tr>
+      <tr><td>A tool name that is not in the table</td><td class="deny">Deny: not known to this policy</td></tr>
+      <tr><td>An agent on the block list</td><td class="deny">Deny: the agent is blocked</td></tr>
+      <tr><td>A batch of calls in one JSON array</td><td class="deny">Deny: no rule allows this request</td></tr>
+      <tr><td>No token, or a bad token</td><td class="deny">401 from Kong's auth strategy; OPA is never asked</td></tr>
+      <tr><td>OPA is down or unreachable</td><td class="deny">500 from Kong; the request is not forwarded</td></tr>
+    </table>
+    <div class="note"><b>Seen in the real system (7 Dec 2026).</b> With a read-only token, OPA's decision log showed <code>get_order</code> and <code>tools/list</code> allowed. A direct call to <code>cancel_order</code> through Kong returned HTTP 403 with <code>Refused by policy: tool cancel_order requires scope orders:write</code> in 3&nbsp;ms, while <code>list_orders</code> returned 200. In the agent app, the same attempt showed the red blocked chip with that message.</div>
+  </div>
+
+  <div class="card" id="kong">
+    <h2>How Kong is wired to OPA</h2>
+    <h3>Where OPA runs</h3>
+    <p>OPA runs as a Docker container named <code>opa</code> on the same machine as the Kong gateway (<code>kong-ai-gateway</code>), image <code>openpolicyagent/opa:1.23.0</code>. It listens only on the Docker bridge address <code>172.17.0.1:8181</code>, so Kong can reach it and the internet cannot. It reads the policy files from <code>/opt/opa</code> and writes a decision log for every request.</p>
+    <h3>The policy entity in Konnect</h3>
+    <table>
+      <tr><th>Setting</th><th>Value</th></tr>
+      <tr><td>Name</td><td><code>retail-opa-scope</code>, applied to the MCP server <code>hpe-order-portal-mcp</code></td></tr>
+      <tr><td>OPA host / port / protocol</td><td><code>172.17.0.1</code> / <code>8181</code> / <code>http</code></td></tr>
+      <tr><td>OPA path</td><td><code>/v1/data/retail/mcp/decision</code></td></tr>
+      <tr><td>Include parsed JSON body in OPA input</td><td>on (required)</td></tr>
+      <tr><td>Include consumer in OPA input</td><td>on</td></tr>
+      <tr><td>Other include options</td><td>off</td></tr>
+    </table>
+    <p class="small">The OPA path is made of the policy's package (<code>retail.mcp</code>) and the name of the answer (<code>decision</code>), which is why the two must match.</p>
+  </div>
+
+  <div class="card" id="tests">
+    <h2>How we know it works</h2>
+    <p>12 automated tests cover the rules. They were run on the Kong box with the same OPA version as production and passed: <b>PASS: 12/12</b>.</p>
+    <table>
+      <tr><th>Test</th><th>Situation</th><th>Expected</th></tr>
+      <tr><td><code>read_tool_allowed_with_scope</code></td><td>list_orders with all scopes</td><td>allow</td></tr>
+      <tr><td><code>two_tools_share_one_scope</code></td><td>get_order with only orders:read (same scope as list_orders)</td><td>allow</td></tr>
+      <tr><td><code>write_tool_denied_without_scope</code></td><td>cancel_order with orders:read products:read</td><td>deny 403, exact message</td></tr>
+      <tr><td><code>write_tool_allowed_with_scope</code></td><td>cancel_order with orders:read orders:write</td><td>allow</td></tr>
+      <tr><td><code>scope_is_whole_word_not_substring</code></td><td>list_orders with orders:readonly (not orders:read)</td><td>deny</td></tr>
+      <tr><td><code>unknown_tool_denied</code></td><td>drop_tables with every scope</td><td>deny, "not known to this policy"</td></tr>
+      <tr><td><code>okta_style_scp_array_accepted</code></td><td>Okta-style token with scp: ["orders:read"]</td><td>allow</td></tr>
+      <tr><td><code>initialize_and_tools_list_pass</code></td><td>initialize, tools/list, notifications/initialized</td><td>allow</td></tr>
+      <tr><td><code>batch_body_denied</code></td><td>tools/call wrapped in a JSON array</td><td>deny</td></tr>
+      <tr><td><code>blocked_agent_refused_even_with_scope</code></td><td>agent on the blocked list, all scopes</td><td>deny, "the agent is blocked"</td></tr>
+      <tr><td><code>get_stream_allowed_for_identified_agent</code></td><td>GET (event stream) with a token</td><td>allow</td></tr>
+      <tr><td><code>no_token_denied</code></td><td>tools/call with no Authorization header</td><td>deny</td></tr>
+    </table>
+    <p>To run them again: <code>sudo docker run --rm -v /opt/opa:/policy:ro openpolicyagent/opa:1.23.0 test /policy -v</code> on the Kong box.</p>
+  </div>
+
+  <div class="card" id="change">
+    <h2>Changing the policy</h2>
+    <table>
+      <tr><th>I want to&hellip;</th><th>Do this</th></tr>
+      <tr><td>Require a different scope for a tool</td><td>Edit its line in <code>data.json</code>.</td></tr>
+      <tr><td>Allow a new tool</td><td>Add <code>"new_tool": "scope:name"</code> to <code>tool_scopes</code> in <code>data.json</code>. Until then it is refused.</td></tr>
+      <tr><td>Block an agent immediately</td><td>Put its <code>client_id</code> in <code>blocked_agents</code> in <code>data.json</code>.</td></tr>
+      <tr><td>Change how decisions are made</td><td>Edit <code>scope_policy.rego</code> and add or update a test.</td></tr>
+    </table>
+    <p>After any change: copy the files to <code>/opt/opa/</code> on the Kong box, run the tests, then <code>sudo docker restart opa</code>. No change is needed in Kong or the apps. The setup steps, with copy-and-paste commands, are in <code>docs/OPA_SETUP.html</code>.</p>
+  </div>
+
+  <div class="card" id="limits">
+    <h2>Limits to be aware of</h2>
+    <ul>
+      <li><b>It trusts Kong's token check.</b> The policy decodes the token but does not verify its signature. That is safe only because Kong's auth strategy always runs first and OPA is not reachable from outside the machine.</li>
+      <li><b>The tool list is not filtered.</b> OPA judges calls, not <code>tools/list</code>. A tool a token cannot use may still be listed by the gateway; the portal itself hides it, and a call is refused here.</li>
+      <li><b>Decisions use scopes and the agent identity, not the person.</b> The same scopes give the same answer for every user. Per-user rules (such as "only these users may call this tool") would need the user's identity added to the policy and the data.</li>
+      <li><b>Decision logs contain bearer tokens.</b> OPA's log shows each request's Authorization header. Tokens expire after 10 minutes, but keep the logs private, and mask them before using this in production.</li>
+      <li><b>Scope names are matched exactly.</b> A typo in <code>data.json</code> makes that tool unusable for everyone, and a refusal message will show the scope it expected.</li>
+    </ul>
+  </div>
+
+  <div class="card" id="source">
+    <h2>The full policy</h2>
+    <p class="small">Copied from <code>packages/agent-kong/opa/scope_policy.rego</code>.</p>
+    <details>
+      <summary>scope_policy.rego (57 lines)</summary>
+      <pre><code id="rego-src"># Per-tool authorization for the Retail Portal MCP server, decided from the access token's scope claim.
+# Kong's `opa` policy sends the request (headers + parsed JSON-RPC body) here AFTER the OIDC auth strategy has
+# already verified signature, issuer, audience and expiry, so this policy only decodes the token, it does not verify it.
+package retail.mcp
+
+import rego.v1
+
+default decision := {"allow": false, "status": 403, "message": "Refused by policy: no rule allows this request"}
+
+http := input.request.http
+
+bearer := substring(http.headers.authorization, 7, -1) if startswith(lower(http.headers.authorization), "bearer ")
+
+claims := payload if {
+  [_, payload, _] := io.jwt.decode(bearer)
+}
+
+# retail-auth issues `scope` as one space-separated string; Okta-native tokens use a `scp` array. Accept both.
+scopes contains s if {
+  some s in split(claims.scope, " ")
+  s != ""
+}
+
+scopes contains s if some s in claims.scp
+
+agent := claims.client_id
+
+# Kill switch (like Kong UC4): put an agent client_id in data.retail.blocked_agents.
+agent_blocked if agent in data.retail.blocked_agents
+
+# Only a single JSON-RPC object is understood; batches (arrays) and non-JSON bodies fall through to the default deny.
+rpc := http.parsed_body if is_object(http.parsed_body)
+
+tool := rpc.params.name if rpc.method == "tools/call"
+
+# initialize, tools/list, notifications... carry no tool; let them through for an identified agent.
+other_method if {
+  rpc.method != "tools/call"
+  is_string(agent)
+}
+
+# Streamable-HTTP clients also open GET (SSE) and DELETE (end session) with no body.
+stream_request if {
+  http.method in {"GET", "DELETE"}
+  is_string(agent)
+}
+
+required := data.retail.tool_scopes[tool]
+
+tool_permitted if required in scopes
+
+decision := {"allow": false, "status": 403, "message": "Refused by policy: the agent is blocked"} if agent_blocked
+else := {"allow": true} if other_method
+else := {"allow": true} if stream_request
+else := {"allow": true} if tool_permitted
+else := {"allow": false, "status": 403, "message": sprintf("Refused by policy: tool %s requires scope %s", [tool, required])} if required
+else := {"allow": false, "status": 403, "message": sprintf("Refused by policy: tool %s is not known to this policy", [tool])} if tool
+</code></pre>
+    </details>
+    <details>
+      <summary>data.json</summary>
+      <pre><code id="data-src">{
+  "retail": {
+    "blocked_agents": [],
+    "tool_scopes": {
+      "search_products": "products:read",
+      "check_inventory": "inventory:read",
+      "list_orders": "orders:read",
+      "get_order": "orders:read",
+      "get_customer": "customers:read",
+      "cancel_order": "orders:write",
+      "create_return": "returns:write",
+      "list_returns": "returns:read"
+    }
+  }
+}
+</code></pre>
+    </details>
+  </div>
+</main>
+</body>
+</html>

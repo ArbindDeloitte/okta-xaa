@@ -9,6 +9,7 @@
 import crypto from 'node:crypto';
 import { decodeJwt, decodeProtectedHeader, SignJWT } from 'jose';
 import { cfg } from './config.js';
+import { buildExchange, type HttpExchange } from './capture.js';
 
 const TOKEN_EXCHANGE = 'urn:ietf:params:oauth:grant-type:token-exchange';
 const JWT_BEARER = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
@@ -24,6 +25,8 @@ export type TraceStep = {
   ms?: number;
   detail?: string;
   data?: unknown;
+  /** the exact request and response of this step's HTTP call (secrets masked, see capture.ts) */
+  http?: HttpExchange;
 };
 
 export class XaaError extends Error {
@@ -34,6 +37,8 @@ export class XaaError extends Error {
 
 export type RetailAccess = {
   accessToken: string;
+  /** The ID-JAG (identity assertion) Okta issued in step 2: the "XAA token". Kept so the demo can show and copy it. */
+  idJag?: string;
   scope: string[];
   role?: string;
   expiresAt: number;
@@ -103,11 +108,15 @@ export async function oktaClientAuth(tokenEndpoint: string): Promise<Record<stri
 async function postForm(url: string, body: Record<string, string | undefined>) {
   const form = new URLSearchParams();
   for (const [k, v] of Object.entries(body)) if (v !== undefined) form.set(k, v);
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-    body: form,
-  });
+  const headers = new Headers({ 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' });
+  const sent = { method: 'POST', url, headers, body: form };
+  let res: Response;
+  try {
+    res = await fetch(url, { method: 'POST', headers, body: form });
+  } catch (e) {
+    // keep what was sent, so the failed attempt can still be inspected (the caller reads `exchange` off the error)
+    throw Object.assign(e as Error, { exchange: buildExchange(sent, undefined, (e as Error).message) });
+  }
   const text = await res.text();
   let json: any;
   try {
@@ -119,8 +128,11 @@ async function postForm(url: string, body: Record<string, string | undefined>) {
       error_description: `HTTP ${res.status} (${type}), not a JSON OAuth response${type.includes('html') ? ': another program may be answering at that URL' : `: ${text.slice(0, 200)}`}`,
     };
   }
-  return { ok: res.ok, status: res.status, json };
+  const exchange = buildExchange(sent, { status: res.status, statusText: res.statusText, headers: res.headers, text });
+  return { ok: res.ok, status: res.status, json, exchange };
 }
+
+const exchangeOf = (e: unknown) => (e as { exchange?: HttpExchange }).exchange;
 
 export function rejectedScopes(description: string): string[] {
   const m = /\[([^\]]*)\]/.exec(description);
@@ -150,7 +162,7 @@ const hint = (code: string | undefined, step: 2 | 3) => {
 };
 
 /** Run the full XAA flow for the signed-in user. Appends human-readable steps to `trace`. */
-export async function performXaa(tokens: { idToken: string; refreshToken?: string }, trace: TraceStep[]): Promise<RetailAccess> {
+export async function performXaa(tokens: { idToken: string; refreshToken?: string }, trace: TraceStep[], requestedScopes: string[]): Promise<RetailAccess> {
   const { idToken } = tokens;
   const useRefresh = cfg.okta.subjectToken === 'refresh_token';
   if (useRefresh && !tokens.refreshToken) {
@@ -177,7 +189,7 @@ export async function performXaa(tokens: { idToken: string; refreshToken?: strin
   let idJag: string;
   const t2 = Date.now();
   const t2Title = useRefresh ? 'Okta: refresh token → ID-JAG' : 'Okta: ID token → ID-JAG';
-  let scopes = [...cfg.retail.scopes];
+  let scopes = [...requestedScopes];
   const sent = {
     audience: cfg.retail.authIssuer,
     resource: cfg.okta.sendResource ? cfg.retail.resource : '(not sent)',
@@ -203,7 +215,7 @@ export async function performXaa(tokens: { idToken: string; refreshToken?: strin
       const rejected = rejectedScopes(String(r.json.error_description ?? ''));
       const kept = scopes.filter((s) => !rejected.includes(s));
       if (rejected.length && kept.length) {
-        trace.push({ step: 0, title: 'Okta narrowed the scopes on this connection', status: 'skipped', detail: `Not allowed: ${rejected.join(' ')}. Retrying with: ${kept.join(' ')}` });
+        trace.push({ step: 0, title: 'Okta narrowed the scopes on this connection', status: 'skipped', detail: `Not allowed: ${rejected.join(' ')}. Retrying with: ${kept.join(' ')}`, http: r.exchange });
         scopes = kept;
         sent.scope = kept.join(' ');
         r = await exchange(kept);
@@ -211,10 +223,11 @@ export async function performXaa(tokens: { idToken: string; refreshToken?: strin
     }
     if (!r.ok) {
       const msg = `${r.json.error ?? 'error'}: ${r.json.error_description ?? `HTTP ${r.status}`}`;
-      trace.push({ step: 2, title: t2Title, status: 'error', ms: Date.now() - t2, detail: msg, data: { hint: hint(r.json.error, 2), sent_to_okta: sent, response: r.json } });
+      trace.push({ step: 2, title: t2Title, status: 'error', ms: Date.now() - t2, detail: msg, data: { hint: hint(r.json.error, 2), sent_to_okta: sent, response: r.json }, http: r.exchange });
       throw new XaaError(`Okta refused the cross-app token exchange (${msg}). ${hint(r.json.error, 2) ?? ''} [sent audience=${sent.audience} resource=${sent.resource}]`.trim(), r.json.error ?? 'okta_error', 2);
     }
     if (r.json.issued_token_type !== ID_JAG || typeof r.json.access_token !== 'string') {
+      trace.push({ step: 2, title: t2Title, status: 'error', ms: Date.now() - t2, detail: `unexpected response (issued_token_type=${r.json.issued_token_type})`, http: r.exchange });
       throw new XaaError(`Unexpected response from Okta (issued_token_type=${r.json.issued_token_type})`, 'bad_okta_response', 2);
     }
     idJag = r.json.access_token;
@@ -229,10 +242,11 @@ export async function performXaa(tokens: { idToken: string; refreshToken?: strin
       ms: Date.now() - t2,
       detail: `granted scope: ${jagClaims.scope ?? '(none)'}`,
       data: { header: decodeProtectedHeader(idJag), claims: jagClaims },
+      http: r.exchange,
     });
   } catch (e) {
     if (e instanceof XaaError) throw e;
-    trace.push({ step: 2, title: t2Title, status: 'error', ms: Date.now() - t2, detail: (e as Error).message });
+    trace.push({ step: 2, title: t2Title, status: 'error', ms: Date.now() - t2, detail: (e as Error).message, http: exchangeOf(e) });
     throw new XaaError(`Could not reach Okta: ${(e as Error).message}`, 'okta_unreachable', 2);
   }
 
@@ -248,7 +262,7 @@ export async function performXaa(tokens: { idToken: string; refreshToken?: strin
     });
     if (!r.ok) {
       const msg = `${r.json.error ?? 'error'}: ${r.json.error_description ?? `HTTP ${r.status}`}`;
-      trace.push({ step: 3, title: 'Retail AS: ID-JAG → access token', status: 'error', ms: Date.now() - t3, detail: msg });
+      trace.push({ step: 3, title: 'Retail AS: ID-JAG → access token', status: 'error', ms: Date.now() - t3, detail: msg, http: r.exchange });
       throw new XaaError(`The Retail authorization server rejected the ID-JAG (${msg})`, r.json.error ?? 'retail_as_error', 3);
     }
     const claims = decodeJwt(r.json.access_token);
@@ -259,9 +273,11 @@ export async function performXaa(tokens: { idToken: string; refreshToken?: strin
       ms: Date.now() - t3,
       detail: `scope: ${r.json.scope}${r.json.role ? ` · user role: ${r.json.role}` : ''} · expires in ${r.json.expires_in}s`,
       data: { header: decodeProtectedHeader(r.json.access_token), claims },
+      http: r.exchange,
     });
     return {
       accessToken: r.json.access_token,
+      idJag,
       scope: String(r.json.scope ?? '').split(/\s+/).filter(Boolean),
       role: typeof r.json.role === 'string' ? r.json.role : undefined,
       expiresAt: Date.now() + Number(r.json.expires_in ?? 300) * 1000,
@@ -269,7 +285,7 @@ export async function performXaa(tokens: { idToken: string; refreshToken?: strin
     };
   } catch (e) {
     if (e instanceof XaaError) throw e;
-    trace.push({ step: 3, title: 'Retail AS: ID-JAG → access token', status: 'error', ms: Date.now() - t3, detail: (e as Error).message });
+    trace.push({ step: 3, title: 'Retail AS: ID-JAG → access token', status: 'error', ms: Date.now() - t3, detail: (e as Error).message, http: exchangeOf(e) });
     throw new XaaError(`Could not reach the Retail authorization server: ${(e as Error).message}`, 'retail_as_unreachable', 3);
   }
 }

@@ -98,6 +98,27 @@
   #route-info .value { font-weight: 500; word-break: break-all; font-family: 'JetBrains Mono', monospace; font-size: 11.5px; }
   #route-info .missing { color: var(--danger); font-family: inherit; font-size: 12px; }
 
+  .profile-choice { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+  .profile-choice .choice-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .profile-opt { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); cursor: pointer; }
+  .profile-opt:hover { border-color: var(--accent); }
+  .profile-opt.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .profile-opt input { margin-top: 3px; accent-color: var(--accent); }
+  .profile-opt .p-name { font-weight: 600; font-size: 13px; }
+  .profile-opt .p-scopes { font-size: 11px; color: var(--muted); font-family: 'JetBrains Mono', monospace; word-break: break-word; }
+  .profile-opt.readonly .p-name::after { content: "demo: Kong blocks writes"; margin-left: 6px; font: 600 9.5px system-ui; text-transform: uppercase; letter-spacing: .04em; color: var(--danger); }
+  #reset-demo-btn { display: block; width: 100%; padding: 7px; background: var(--surface); color: var(--text); font: 600 12px system-ui, sans-serif; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+  #reset-demo-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-dark); }
+  #reset-demo-btn:disabled { opacity: .55; cursor: default; }
+  #reset-note { font-size: 11px; color: var(--muted); margin-top: 4px; min-height: 14px; }
+  #reset-note.err { color: var(--danger); }
+  .tools-sub {font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 10px 0 4px; }
+  #tools-list li.tools-sub { background: none; border: none; padding: 0; margin: 10px 0 2px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  #tools-list li.locked { opacity: .75; border-style: dashed; }
+  #tools-list li.locked .tool-name::before { content: "🔒 "; }
+  .tc-blocked { color: #fff; background: var(--danger); font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; letter-spacing: .02em; }
+  details.tool-call.blocked { border-color: var(--danger); }
+  details.tool-call.blocked .tool-call-body pre.refusal { color: var(--danger); font-weight: 600; }
   #connect-btn {
     display: block;
     width: 100%;
@@ -128,6 +149,9 @@
   .trace-step .step-title { font-weight: 600; margin-bottom: 2px; }
   .trace-step .step-detail { color: var(--muted); line-height: 1.4; }
   .trace-step .step-ms { color: var(--muted); font-size: 11px; float: right; }
+  .trace-data-wrap { position: relative; }
+  .trace-copy { position: absolute; top: 2px; right: 0; font: 600 10.5px system-ui, sans-serif; padding: 1px 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 5px; cursor: pointer; }
+  .trace-copy:hover { border-color: var(--accent); color: var(--accent-dark); }
   details.trace-data summary { cursor: pointer; color: var(--muted); font-size: 11px; margin-top: 4px; }
   details.trace-data pre { font-size: 10.5px; white-space: pre-wrap; word-break: break-all; padding: 6px; background: var(--surface); border-radius: 4px; margin-top: 4px; max-height: 200px; overflow-y: auto; }
 
@@ -289,6 +313,104 @@
 
   #status-line { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; padding: 4px 0 2px; }
 
+  /* ── Tokens panel (copy / decode the user's ID token, the XAA token and the access token) ── */
+  .tk-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .tk-actions { display: inline-flex; gap: 4px; }
+  .tk-actions button, .tk-btns button { font: 600 11px system-ui, sans-serif; padding: 2px 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 5px; cursor: pointer; text-transform: none; letter-spacing: 0; }
+  .tk-actions button:hover, .tk-btns button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-dark); }
+  .tk-actions button.on { border-color: var(--accent); color: var(--accent-dark); }
+  .tk-row { padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .tk-row:first-child { padding-top: 0; }
+  .tk-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .tk-title { font-weight: 600; font-size: 12.5px; }
+  .tk-sub { font-size: 11px; color: var(--muted); }
+  .tk-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 2px; }
+  .tk-exp { font-size: 11px; font-weight: 600; color: var(--success); font-variant-numeric: tabular-nums; }
+  .tk-exp.soon { color: #a15c00; }
+  .tk-exp.gone { color: var(--danger); }
+  .tk-val { margin-top: 5px; padding: 6px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); font: 10.5px/1.45 ui-monospace, Consolas, monospace; word-break: break-all; max-height: 150px; overflow-y: auto; color: var(--text); }
+  .tk-val.hidden { color: var(--muted); max-height: none; }
+  .tk-btns { display: flex; gap: 5px; margin-top: 5px; }
+  .tk-btns button:disabled { opacity: .45; cursor: default; }
+  .tk-decoded { margin-top: 5px; padding: 6px 8px; border-radius: 6px; background: #16202c; color: #e6edf3; font: 10.5px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow-y: auto; }
+  .tk-empty { font-size: 12px; color: var(--muted); }
+  .tk-none { font-size: 11.5px; color: var(--muted); font-style: italic; margin-top: 2px; }
+
+  /* ── Pre-flight check ── */
+  #preflight-btn { display: block; width: 100%; padding: 7px; background: var(--surface); color: var(--text); font: 600 12px system-ui, sans-serif; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+  #preflight-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-dark); }
+  #preflight-btn:disabled { opacity: .6; cursor: default; }
+  #preflight-btn.ok { border-color: rgba(6,118,71,.5); color: var(--success); }
+  #preflight-btn.warn { border-color: rgba(217,130,0,.6); color: #a15c00; }
+  #preflight-btn.bad { border-color: rgba(180,35,24,.6); color: var(--danger); }
+  #preflight-note { font-size: 11px; color: var(--muted); margin-top: 4px; min-height: 14px; }
+  #pf-overlay { position: fixed; inset: 0; background: rgba(15, 20, 27, .55); display: none; align-items: center; justify-content: center; z-index: 50; padding: 20px; }
+  #pf-modal { width: min(720px, 100%); max-height: 90vh; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.35); overflow: hidden; }
+  #pf-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+  #pf-title { font-weight: 700; font-size: 16px; }
+  #pf-sub { font-size: 12px; color: var(--muted); }
+  #pf-close { font: inherit; font-size: 20px; line-height: 1; border: none; background: none; color: var(--muted); cursor: pointer; padding: 0 4px; }
+  #pf-close:hover { color: var(--text); }
+  #pf-verdict { margin: 12px 18px 4px; padding: 10px 14px; border-radius: 8px; font-weight: 700; font-size: 14px; border: 1px solid var(--border); background: var(--bg); }
+  #pf-verdict small { display: block; font-weight: 500; font-size: 12px; color: var(--muted); margin-top: 2px; }
+  #pf-verdict.ok { background: rgba(6,118,71,.10); border-color: rgba(6,118,71,.4); color: var(--success); }
+  #pf-verdict.warn { background: rgba(217,130,0,.12); border-color: rgba(217,130,0,.45); color: #a15c00; }
+  #pf-verdict.bad { background: rgba(180,35,24,.10); border-color: rgba(180,35,24,.45); color: var(--danger); }
+  #pf-list { overflow-y: auto; padding: 6px 18px 10px; }
+  .pf-row { display: grid; grid-template-columns: 24px 88px 1fr auto; gap: 8px; align-items: start; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .pf-row:last-child { border-bottom: none; }
+  .pf-ico { width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px; color: #fff; background: var(--muted); }
+  .pf-row.running .pf-ico { background: none; color: var(--accent); border: 2px solid var(--border); border-top-color: var(--accent); animation: pf-spin .8s linear infinite; font-size: 0; }
+  .pf-row.pass .pf-ico { background: var(--success); }
+  .pf-row.warn .pf-ico { background: #d98200; }
+  .pf-row.fail .pf-ico { background: var(--danger); }
+  .pf-row.skip .pf-ico, .pf-row.pending .pf-ico { background: var(--border); color: var(--muted); }
+  .pf-row.pending .pf-name, .pf-row.skip .pf-name { color: var(--muted); }
+  @keyframes pf-spin { to { transform: rotate(360deg); } }
+  .pf-group { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding-top: 4px; }
+  .pf-name { font-weight: 600; }
+  .pf-detail { color: var(--muted); font-size: 12px; margin-top: 1px; word-break: break-word; }
+  .pf-hint { margin-top: 5px; padding: 6px 10px; border-radius: 6px; font-size: 12px; background: var(--bg); border-left: 3px solid var(--muted); }
+  .pf-row.fail .pf-hint { border-left-color: var(--danger); }
+  .pf-row.warn .pf-hint { border-left-color: #d98200; }
+  .pf-ms { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 3px; }
+  #pf-foot { display: flex; align-items: center; gap: 10px; padding: 10px 18px; border-top: 1px solid var(--border); }
+  #pf-foot button { font: 600 12px system-ui, sans-serif; padding: 6px 14px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 6px; cursor: pointer; }
+  #pf-foot button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-dark); }
+  #pf-foot button:disabled { opacity: .5; cursor: default; }
+  #pf-foot .note { font-size: 11.5px; color: var(--muted); margin-left: auto; text-align: right; }
+
+  /* ── Running tally of tool calls through Kong ── */
+  #tally { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 16px; background: var(--surface); border-bottom: 1px solid var(--border); font-size: 12.5px; }
+  #tally .tl { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-right: 4px; }
+  #tally .tc { display: inline-flex; align-items: baseline; gap: 5px; padding: 3px 11px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); }
+  #tally .tc b { font-size: 15px; color: var(--text); font-variant-numeric: tabular-nums; }
+  #tally .tc.ok b { color: var(--success); }
+  #tally .tc.bad b { color: var(--danger); }
+  #tally .tc.warn b { color: #a15c00; }
+  #tally .tc.has.ok { background: rgba(6,118,71,.10); border-color: rgba(6,118,71,.35); }
+  #tally .tc.has.bad { background: rgba(180,35,24,.10); border-color: rgba(180,35,24,.40); }
+  #tally .tc.bump { animation: tally-bump .7s ease-out; }
+  @keyframes tally-bump { 0% { transform: scale(1); } 30% { transform: scale(1.18); } 100% { transform: scale(1); } }
+  #tally .linkbtn { margin-left: auto; font: inherit; font-size: 11.5px; padding: 2px 8px; border: none; background: none; color: var(--muted); cursor: pointer; text-decoration: underline; }
+  #tally .linkbtn:hover { color: var(--text); }
+
+  /* ── Live call flow panel ── */
+  #flow-panel { width: 560px; min-width: 560px; background: var(--surface); border-left: 1px solid var(--border); display: none; flex-direction: column; overflow: hidden; }
+  #flow-top { padding: 12px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #flow-top .t { font-weight: 600; font-size: 14px; }
+  #flow-top .s { font-size: 11px; color: var(--muted); }
+  #flow-top a { font-size: 12px; color: var(--accent-dark); text-decoration: none; font-weight: 600; white-space: nowrap; }
+  #flow-top a:hover { text-decoration: underline; }
+  #flow-body { flex: 1; overflow-y: auto; padding: 12px 14px 20px; }
+  #flow-empty { color: var(--muted); font-size: 13px; padding: 18px 4px; }
+  .top-actions { display: flex; gap: 8px; }
+  #flow-toggle.on { color: var(--accent-dark); border-color: var(--accent); }
+
+  @media (max-width: 1180px) {
+    #flow-panel { display: none !important; }
+    #flow-toggle { display: none; }
+  }
   @media (max-width: 640px) {
     #sidebar { display: none; }
   }
@@ -317,14 +439,31 @@
       <div class="panel-body" id="route-info">—</div>
     </div>
 
+    <div class="profile-choice" id="profile-choice">
+      <div class="choice-label">Access for this session</div>
+    </div>
+
     <div>
       <button id="connect-btn">Run Direct XAA</button>
       <div id="status-line"><span class="status-dot disconnected" id="status-dot"></span><span id="status-text">Not connected</span></div>
     </div>
 
-    <div class="panel" id="trace-panel" style="display:none">
-      <div class="panel-head">XAA Token Exchange</div>
-      <div class="panel-body" id="trace-body"></div>
+    <div>
+      <button id="preflight-btn" type="button" title="Check that Okta, Kong, OPA, the model route and the portal are all healthy before you start">&#10004; Pre-flight check</button>
+      <div id="preflight-note"></div>
+    </div>
+
+    <div>
+      <button id="reset-demo-btn" type="button" title="Put the sample orders back as they were (un-cancel SO-10005, drop new RMAs) so the demo can be repeated">↺ Reset demo data</button>
+      <div id="reset-note"></div>
+    </div>
+
+    <div class="panel" id="trace-panel">
+      <div class="panel-head tk-head">
+        <span>XAA Token Exchange</span>
+        <span class="tk-actions"><button type="button" id="trace-copy-all" title="Copy every step as JSON">Copy all</button></span>
+      </div>
+      <div class="panel-body" id="trace-body"><div class="tk-empty">The three steps of the token exchange appear here: your Okta sign-in (Step 1), the ID-JAG from Okta (Step 2) and the access token from the Retail authorization server (Step 3). Run Direct XAA to start.</div></div>
     </div>
 
     <div class="panel">
@@ -332,6 +471,17 @@
       <div class="panel-body">
         <ul id="tools-list"><li class="tools-empty">Connect to see tools</li></ul>
       </div>
+    </div>
+
+    <div class="panel" id="tokens-panel">
+      <div class="panel-head tk-head">
+        <span>Tokens &middot; for the demo</span>
+        <span class="tk-actions">
+          <button type="button" id="tk-reveal" title="Show the full token text on screen (copying works either way)">Reveal</button>
+          <button type="button" id="tk-refresh" title="Fetch the current tokens" aria-label="Refresh tokens">&#8635;</button>
+        </span>
+      </div>
+      <div class="panel-body" id="tk-body"><div class="tk-empty">Loading&hellip;</div></div>
     </div>
 
   </div>
@@ -352,12 +502,23 @@
       <div id="chat-title">HPE Order Ops (via Kong)</div>
       <div id="model-badge">Model: loading…</div>
     </div>
-    <button id="reset-btn" title="Clear chat history">Clear chat</button>
+    <div class="top-actions">
+      <button id="flow-toggle" class="on" type="button" title="Show or hide the live call flow">Flow</button>
+      <button id="reset-btn" title="Clear chat history">Clear chat</button>
+    </div>
+  </div>
+  <div id="tally" title="Tool calls the agent has sent through Kong in this session. Kong decides each one from the token's scopes.">
+    <span class="tl">Tool calls through Kong</span>
+    <span class="tc" id="tc-calls"><b id="t-calls">0</b> made</span>
+    <span class="tc ok" id="tc-allowed"><b id="t-allowed">0</b> allowed</span>
+    <span class="tc bad" id="tc-blocked"><b id="t-blocked">0</b> blocked by Kong</span>
+    <span class="tc warn" id="tc-failed" style="display:none"><b id="t-failed">0</b> failed</span>
+    <button class="linkbtn" id="t-reset" type="button" title="Restart the counter">reset counter</button>
   </div>
   <div id="messages">
     <div class="msg assistant">
       <div class="msg-avatar">🤖</div>
-      <div class="bubble">Hello! Click <strong>Run Direct XAA</strong> in the sidebar to get a Retail Portal access token, then ask me about orders, stock, or RMAs. This call goes through Kong Gateway, which checks the token and decides which tools it may use.</div>
+      <div class="bubble">Hello! Pick an access profile in the sidebar (<strong>Full access</strong> or <strong>Read-only</strong>), click <strong>Run Direct XAA</strong> to get a Retail Portal access token, then ask me about orders, stock, or RMAs. Every call goes through Kong Gateway, which checks the token and decides which tools it may use.</div>
     </div>
   </div>
   <div id="prompts">
@@ -374,10 +535,66 @@
   </div>
 </div>
 
+<div id="pf-overlay">
+  <div id="pf-modal" role="dialog" aria-modal="true" aria-labelledby="pf-title">
+    <div id="pf-head">
+      <div><div id="pf-title">Pre-flight check</div><div id="pf-sub"></div></div>
+      <button id="pf-close" type="button" aria-label="Close">&times;</button>
+    </div>
+    <div id="pf-verdict">Starting&hellip;</div>
+    <div id="pf-list"></div>
+    <div id="pf-foot">
+      <button id="pf-again" type="button">Run again</button>
+      <span class="note" id="pf-note">Nothing is changed and none of these calls is added to the history or the tally.</span>
+    </div>
+  </div>
+</div>
+
+<aside id="flow-panel">
+  <div id="flow-top">
+    <div><div class="t">Live call flow</div><div class="s" id="flow-sub">Updates as the app makes calls</div></div>
+    <a href="/view" target="_blank" rel="noopener" title="Every call made so far, kept in memory">Call history &#8599;</a>
+  </div>
+  <div id="flow-body"><div id="flow-empty">Nothing yet. Run Direct XAA or send a message and the calls appear here as they happen: the token exchanges, the LLM request, and each tool call through Kong, with what Kong decided.</div></div>
+</aside>
+
+<script src="/flow.js"></script>
 <script>
 const esc = s => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 let connected = false;
+let profiles = [];
+let selectedProfile = 'full';   // what the radio buttons say
+let connectedProfile = null;    // what the current token was issued for
+
+function renderProfiles(list, current) {
+  profiles = list || [];
+  selectedProfile = current || 'full';
+  const box = document.getElementById('profile-choice');
+  box.querySelectorAll('.profile-opt').forEach(n => n.remove());
+  profiles.forEach(p => {
+    const label = document.createElement('label');
+    label.className = `profile-opt ${p.id}${p.id === selectedProfile ? ' selected' : ''}`;
+    label.innerHTML = `<input type="radio" name="profile" value="${esc(p.id)}"${p.id === selectedProfile ? ' checked' : ''}>
+      <span><span class="p-name">${esc(p.label)}</span><br><span class="p-scopes">${esc(p.scopes.join(' '))}</span></span>`;
+    label.querySelector('input').onchange = () => {
+      selectedProfile = p.id;
+      box.querySelectorAll('.profile-opt').forEach(n => n.classList.toggle('selected', n.querySelector('input').value === p.id));
+      updateConnectLabel();
+    };
+    box.appendChild(label);
+  });
+  updateConnectLabel();
+}
+
+function updateConnectLabel() {
+  const btn = document.getElementById('connect-btn');
+  if (btn.disabled) return;
+  const label = (profiles.find(p => p.id === selectedProfile) || {}).label || '';
+  if (!connected) btn.textContent = 'Run Direct XAA';
+  else if (connectedProfile && connectedProfile !== selectedProfile) btn.textContent = `↻ Reconnect as ${label}`;
+  else btn.textContent = '↻ Reconnect';
+}
 
 async function boot() {
   let me;
@@ -390,10 +607,15 @@ async function boot() {
   document.getElementById('user-email').textContent = me.user?.email || me.user?.name || me.user?.sub || '—';
   document.getElementById('model-badge').textContent = `Model: ${me.model || 'claude'}`;
   renderRoute(me.kongMcpUrl);
+  renderProfiles(me.profiles, me.profile);
 
   if (me.retail) {
+    connectedProfile = me.profile;
     setConnected(me.retail.scope || []);
-    if (me.tools?.length) renderTools(me.tools);
+    if (me.tools?.length) renderTools(me.tools, me.lockedTools);
+    // the panel with Step 1/2/3 must not depend on having clicked "Run Direct XAA" in THIS page view
+    if (me.trace && me.trace.length) renderTrace(me.trace);
+    updateConnectLabel();
   }
 
   document.getElementById('reset-btn').onclick = async () => {
@@ -405,7 +627,18 @@ async function boot() {
       </div>`;
   };
 
+  initFlow();
+  document.getElementById('t-reset').onclick = resetTally;
+  refreshTally();
+  initTokens();
+  initTraceCopy();
+  pf('preflight-btn').onclick = runPreflight;
+  pf('pf-again').onclick = runPreflight;
+  pf('pf-close').onclick = () => pfOpen(false);
+  pf('pf-overlay').addEventListener('click', e => { if (e.target === pf('pf-overlay')) pfOpen(false); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') pfOpen(false); });
   document.getElementById('connect-btn').onclick = connectXaa;
+  document.getElementById('reset-demo-btn').onclick = resetDemo;
   document.getElementById('send-btn').onclick = sendMessage;
   document.querySelectorAll('.prompt-chip').forEach(chip => {
     chip.onclick = () => {
@@ -423,6 +656,272 @@ function showAuthScreen() {
   document.getElementById('auth-screen').style.display = 'flex';
   document.getElementById('chat-area').style.display = 'none';
   document.getElementById('sidebar').style.display = 'none';
+  document.getElementById('flow-panel').style.display = 'none';
+}
+
+// ── Pre-flight check: is everything healthy before the client arrives? The server streams one update per check. ──
+const pf = id => document.getElementById(id);
+let pfRunning = false;
+let pfChecks = [];
+const PF_MARK = { pass: '✓', warn: '!', fail: '✗', skip: '–', pending: '', running: '' };
+const pfMs = n => (n === undefined ? '' : n >= 1000 ? (n / 1000).toFixed(1) + ' s' : n + ' ms');
+
+function pfRender() {
+  pf('pf-list').innerHTML = pfChecks.map(c => {
+    const hint = c.hint && (c.status === 'fail' || c.status === 'warn') ? `<div class="pf-hint">${esc(c.hint)}</div>` : '';
+    return `<div class="pf-row ${esc(c.status)}"><span class="pf-ico">${PF_MARK[c.status] || ''}</span>` +
+      `<span class="pf-group">${esc(c.group)}</span>` +
+      `<div><div class="pf-name">${esc(c.name)}</div>${c.detail ? `<div class="pf-detail">${esc(c.detail)}</div>` : ''}${hint}</div>` +
+      `<span class="pf-ms">${esc(pfMs(c.ms))}</span></div>`;
+  }).join('');
+}
+
+function pfVerdict(cls, text, small) {
+  const el = pf('pf-verdict');
+  el.className = cls;
+  el.innerHTML = esc(text) + (small ? `<small>${esc(small)}</small>` : '');
+}
+
+function pfOpen(open) { pf('pf-overlay').style.display = open ? 'flex' : 'none'; }
+
+async function pfReadEvents(res, onEvent) {
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      let ev = 'message', data = '';
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) ev = line.slice(6).trim();
+        else if (line.startsWith('data:')) data += line.slice(5).trim();
+      }
+      if (data) onEvent(ev, JSON.parse(data));
+    }
+  }
+}
+
+async function runPreflight() {
+  pfOpen(true);
+  if (pfRunning) return;
+  pfRunning = true;
+  const btn = pf('preflight-btn');
+  btn.disabled = true;
+  btn.className = '';
+  btn.textContent = 'Checking…';
+  pf('preflight-note').textContent = '';
+  pf('pf-again').disabled = true;
+  pfChecks = [];
+  pfRender();
+  pfVerdict('', 'Checking…', 'Every check runs at once; the slowest is the Okta exchange.');
+  let summary = null;
+  try {
+    const r = await fetch('/api/preflight', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: selectedProfile }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || `HTTP ${r.status}`);
+    await pfReadEvents(r, (ev, d) => {
+      if (ev === 'start') { pfChecks = d.checks; pf('pf-sub').textContent = `Access profile: ${d.profileLabel}`; pfRender(); }
+      else if (ev === 'check') { const i = pfChecks.findIndex(c => c.id === d.id); if (i >= 0) pfChecks[i] = d; pfRender(); }
+      else if (ev === 'done') summary = d;
+      else if (ev === 'error') throw new Error(d.message);
+    });
+  } catch (e) {
+    pfVerdict('bad', 'The check could not run', e.message);
+  }
+  if (summary) {
+    const cls = summary.fail ? 'bad' : summary.warn ? 'warn' : 'ok';
+    pfVerdict(cls, summary.verdict, `${summary.pass} passed · ${summary.warn} warning${summary.warn === 1 ? '' : 's'} · ${summary.fail} failed · ${summary.skip} skipped · ${(summary.ms / 1000).toFixed(1)} s`);
+    btn.className = cls;
+    btn.textContent = cls === 'ok' ? '✔ Pre-flight: ready' : cls === 'warn' ? '! Pre-flight: warnings' : '✗ Pre-flight: not ready';
+    pf('preflight-note').textContent = `${summary.pass}/${pfChecks.length} passed · ${new Date().toLocaleTimeString()}`;
+    // The check includes a fresh token exchange, so the session is connected now: bring the sidebar in line.
+    try {
+      const me = await (await fetch('/api/me')).json();
+      if (me.retail) {
+        connectedProfile = me.profile;
+        if (summary.historyReset) { document.getElementById('messages').innerHTML = ''; addSystemMsg(`Switched to ${summary.profileLabel} access. New conversation.`); }
+        setConnected(me.retail.scope || []);
+        renderTools(me.tools || [], me.lockedTools || []);
+        if (me.trace && me.trace.length) renderTrace(me.trace); // the pre-flight check runs a real exchange: show its steps
+        refreshTokens();
+      }
+    } catch { /* cosmetic */ }
+  } else {
+    btn.textContent = '✔ Pre-flight check';
+  }
+  btn.disabled = false;
+  pf('pf-again').disabled = false;
+  pfRunning = false;
+  updateConnectLabel();
+}
+
+// ── Tokens panel: the signed-in user's OWN ID token, the XAA token (the ID-JAG Okta issued) and the access token, with
+// Copy and Decode, to show a client exactly what is exchanged. Real credentials: the full text stays hidden on screen until
+// Reveal is pressed (Copy works either way), they are never put into attributes, and the refresh token is not offered. ──
+const TOKEN_ROWS = [
+  { key: 'idToken', title: 'ID token', sub: 'you, from the Okta sign-in' },
+  { key: 'xaaToken', title: 'XAA token (ID-JAG)', sub: 'Okta’s identity assertion for the Retail Portal' },
+  { key: 'accessToken', title: 'Access token', sub: 'what Kong and the portal check' },
+];
+let tokenData = null;
+let tokensRevealed = false;
+const tokensDecoded = new Set();
+
+function fmtExpiry(expiresAt, now) {
+  const s = Math.floor((expiresAt - now) / 1000);
+  if (s <= 0) return { text: 'expired', cls: 'gone' };
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  const text = h ? `${h}h ${m}m` : m ? `${m}m ${sec}s` : `${sec}s`;
+  return { text: 'expires in ' + text, cls: s < 60 ? 'soon' : '' };
+}
+
+function renderTokens() {
+  const body = document.getElementById('tk-body');
+  if (!tokenData) { body.innerHTML = '<div class="tk-empty">Tokens are not available yet.</div>'; return; }
+  const now = Date.now();
+  body.innerHTML = TOKEN_ROWS.map(({ key, title, sub }) => {
+    const t = tokenData[key];
+    const head = `<div class="tk-title">${esc(title)}</div><div class="tk-sub">${esc(sub)}</div>`;
+    if (!t) return `<div class="tk-row">${head}<div class="tk-none">Run Direct XAA to get this token.</div></div>`;
+    const exp = t.expiresAt ? fmtExpiry(t.expiresAt, now) : null;
+    const shown = tokensRevealed ? t.value : `${t.value.slice(0, 26)}… (${t.value.length} chars, hidden)`;
+    const decoded = tokensDecoded.has(key) && t.claims
+      ? `<pre class="tk-decoded">${esc(JSON.stringify({ header: t.header, payload: t.claims }, null, 2))}</pre>` : '';
+    return `<div class="tk-row">${head}
+      <div class="tk-meta">
+        <span class="tk-exp ${exp ? exp.cls : ''}"${t.expiresAt ? ` data-exp="${t.expiresAt}"` : ''}>${exp ? esc(exp.text) : ''}</span>
+        <span class="tk-btns">
+          <button type="button" data-tk="copy" data-key="${key}">Copy</button>
+          <button type="button" data-tk="decode" data-key="${key}"${t.claims ? '' : ' disabled'}>${tokensDecoded.has(key) ? 'Hide decoded' : 'Decode'}</button>
+        </span>
+      </div>
+      <div class="tk-val${tokensRevealed ? '' : ' hidden'}">${esc(shown)}</div>${decoded}</div>`;
+  }).join('');
+  document.getElementById('tk-reveal').textContent = tokensRevealed ? 'Hide' : 'Reveal';
+  document.getElementById('tk-reveal').classList.toggle('on', tokensRevealed);
+}
+
+async function refreshTokens() {
+  try {
+    const r = await fetch('/api/tokens', { cache: 'no-store' });
+    if (r.ok) { tokenData = await r.json(); renderTokens(); }
+  } catch { /* the panel is a convenience; keep what it had */ }
+}
+
+function copyToClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text);
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand('copy');
+  document.body.removeChild(ta);
+  return Promise.resolve();
+}
+
+function tickTokenExpiry() {
+  const now = Date.now();
+  document.querySelectorAll('#tk-body [data-exp]').forEach(el => {
+    const e = fmtExpiry(Number(el.getAttribute('data-exp')), now);
+    el.textContent = e.text;
+    el.className = 'tk-exp ' + e.cls;
+  });
+}
+
+function initTokens() {
+  const body = document.getElementById('tk-body');
+  body.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest ? ev.target.closest('[data-tk]') : null;
+    if (!btn || !tokenData) return;
+    const key = btn.getAttribute('data-key');
+    if (btn.getAttribute('data-tk') === 'copy') {
+      const t = tokenData[key];
+      if (!t) return;
+      await copyToClipboard(t.value);
+      const label = btn.textContent;
+      btn.textContent = 'Copied';
+      setTimeout(() => { btn.textContent = label; }, 1200);
+    } else {
+      tokensDecoded.has(key) ? tokensDecoded.delete(key) : tokensDecoded.add(key);
+      renderTokens();
+    }
+  });
+  document.getElementById('tk-reveal').onclick = () => { tokensRevealed = !tokensRevealed; renderTokens(); };
+  document.getElementById('tk-refresh').onclick = refreshTokens;
+  setInterval(tickTokenExpiry, 1000);
+  refreshTokens();
+}
+
+// ── Running tally of tool calls through Kong (made / allowed / blocked by Kong / failed) ──
+let lastTally = { calls: 0, allowed: 0, blocked: 0, failed: 0 };
+function renderTally(t) {
+  const set = (id, v) => {
+    const el = document.getElementById('t-' + id);
+    if (el.textContent !== String(v)) {
+      el.textContent = v;
+      const pill = document.getElementById('tc-' + id);
+      pill.classList.remove('bump');
+      void pill.offsetWidth; // restart the animation
+      pill.classList.add('bump');
+    }
+    document.getElementById('tc-' + id).classList.toggle('has', v > 0);
+  };
+  set('calls', t.calls); set('allowed', t.allowed); set('blocked', t.blocked); set('failed', t.failed);
+  document.getElementById('tc-failed').style.display = t.failed > 0 ? '' : 'none';
+  lastTally = t;
+}
+async function refreshTally() {
+  try {
+    const r = await fetch('/api/tally');
+    if (r.ok) renderTally(await r.json());
+  } catch { /* the tally is cosmetic; ignore a failed refresh */ }
+}
+async function resetTally() {
+  try {
+    const r = await fetch('/api/tally/reset', { method: 'POST' });
+    if (r.ok) renderTally(await r.json());
+  } catch { /* ignore */ }
+}
+
+// ── Live call flow: the server streams every call this session makes (token exchanges, LLM requests, MCP requests to
+// Kong) and flow.js redraws the diagram as they arrive. /view shows the same for every stored run. ──
+function initFlow() {
+  const panel = document.getElementById('flow-panel');
+  const toggle = document.getElementById('flow-toggle');
+  const body = document.getElementById('flow-body');
+  const sub = document.getElementById('flow-sub');
+  const stored = localStorage.getItem('flowPanel');
+  let shown = stored ? stored === 'on' : window.innerWidth >= 1500;
+  const apply = () => {
+    panel.style.display = shown ? 'flex' : 'none';
+    toggle.classList.toggle('on', shown);
+  };
+  toggle.onclick = () => { shown = !shown; localStorage.setItem('flowPanel', shown ? 'on' : 'off'); apply(); };
+  apply();
+
+  const empty = document.getElementById('flow-empty'); // keep the placeholder text from the markup
+  const holder = document.createElement('div');
+  body.append(holder);
+  const view = Flow.mount(holder);
+  let run = null;
+  const draw = () => { empty.style.display = run ? 'none' : ''; view.show(run); };
+
+  const es = new EventSource('/api/runs/stream');
+  es.addEventListener('run', (e) => { run = JSON.parse(e.data); sub.textContent = 'Live'; draw(); });
+  es.addEventListener('hop', (e) => {
+    const m = JSON.parse(e.data);
+    if (run && run.id === m.runId) { run.hops.push(m.hop); draw(); }
+    // a tool call just completed: update the tally (it is derived on the server from the stored calls)
+    if (m.hop.kind === 'mcp' && m.hop.info && m.hop.info['JSON-RPC method'] === 'tools/call') refreshTally();
+  });
+  es.addEventListener('end', (e) => { run = JSON.parse(e.data); sub.textContent = 'Last call finished'; draw(); refreshTokens(); });
+  es.addEventListener('cleared', () => { run = null; draw(); refreshTally(); });
+  es.onerror = () => { sub.textContent = 'Reconnecting…'; };
+  es.onopen = () => { if (sub.textContent === 'Reconnecting…') sub.textContent = 'Live'; };
 }
 
 function renderRoute(url) {
@@ -437,13 +936,24 @@ async function connectXaa() {
   setStatus('connecting', 'Connecting…');
 
   try {
-    const r = await fetch('/api/xaa/connect', { method: 'POST' });
+    const r = await fetch('/api/xaa/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile: selectedProfile }),
+    });
     const data = await r.json();
     renderTrace(data.trace || []);
     if (r.ok) {
+      connectedProfile = data.profile;
+      if (data.historyReset) {
+        document.getElementById('messages').innerHTML = '';
+        addSystemMsg(`Switched to ${data.profileLabel} access. New conversation.`);
+      }
       setConnected(data.scope || []);
-      renderTools(data.tools || []);
-      btn.textContent = '↻ Reconnect';
+      renderTools(data.tools || [], data.lockedTools || []);
+      refreshTokens();
+      btn.disabled = false;
+      updateConnectLabel();
     } else {
       setStatus('error', data.message || 'Connection failed');
       btn.textContent = 'Retry';
@@ -452,6 +962,31 @@ async function connectXaa() {
   } catch (e) {
     setStatus('error', 'Network error');
     btn.textContent = 'Retry';
+  }
+  btn.disabled = false;
+}
+
+async function resetDemo() {
+  const btn = document.getElementById('reset-demo-btn');
+  const note = document.getElementById('reset-note');
+  btn.disabled = true;
+  note.className = '';
+  note.textContent = 'Resetting…';
+  try {
+    const r = await fetch('/api/demo/reset', { method: 'POST' });
+    const data = await r.json().catch(() => ({}));
+    if (r.ok) {
+      document.getElementById('messages').innerHTML = '';
+      const n = data.restored ? ` (${data.restored.orders} orders, ${data.restored.returns} returns)` : '';
+      addSystemMsg(`Demo data reset${n}: cancelled orders are back to processing. New conversation.`);
+      note.textContent = 'Reset done';
+    } else {
+      note.className = 'err';
+      note.textContent = data.message || `Reset failed (HTTP ${r.status})`;
+    }
+  } catch {
+    note.className = 'err';
+    note.textContent = 'Network error';
   }
   btn.disabled = false;
 }
@@ -474,13 +1009,25 @@ function setStatus(state, text) {
   document.getElementById('status-text').textContent = text;
 }
 
+let traceSteps = [];   // the steps currently shown, so the Copy buttons can copy their JSON
+
 function renderTrace(steps) {
   const panel = document.getElementById('trace-panel');
   const body = document.getElementById('trace-body');
   panel.style.display = '';
-  body.innerHTML = steps.map(s => {
+  traceSteps = steps;
+  if (!steps.length) {
+    body.innerHTML = '<div class="tk-empty">The three steps of the token exchange appear here: your Okta sign-in (Step 1), the ID-JAG from Okta (Step 2) and the access token from the Retail authorization server (Step 3). Run Direct XAA to start.</div>';
+    return;
+  }
+  body.innerHTML = steps.map((s, i) => {
     const ms = s.ms !== undefined ? `<span class="step-ms">${s.ms}ms</span>` : '';
-    const data = s.data ? `<details class="trace-data"><summary>details</summary><pre>${esc(JSON.stringify(s.data, null, 2))}</pre></details>` : '';
+    // "Copy JSON" copies exactly what "details" shows (the token's header and claims); it sits outside the <details> so it is
+    // there without having to expand the step first
+    const data = s.data
+      ? `<div class="trace-data-wrap"><details class="trace-data"><summary>details</summary><pre>${esc(JSON.stringify(s.data, null, 2))}</pre></details>` +
+        `<button type="button" class="trace-copy" data-trace-copy="${i}" title="Copy this step's JSON">Copy JSON</button></div>`
+      : '';
     return `<div class="trace-step ${s.status}">
       <div class="step-title">${ms}Step ${s.step}: ${esc(s.title)}</div>
       <div class="step-detail">${esc(s.detail || '')}</div>
@@ -489,17 +1036,52 @@ function renderTrace(steps) {
   }).join('');
 }
 
-function renderTools(tools) {
+/** What "Copy all" puts on the clipboard: every step with its title, status, timing and JSON. */
+function allStepsJson() {
+  return JSON.stringify({ steps: traceSteps.map(s => ({ step: s.step, title: s.title, status: s.status, ms: s.ms, detail: s.detail, data: s.data })) }, null, 2);
+}
+
+function flash(btn, text) {
+  const label = btn.textContent;
+  btn.textContent = text;
+  setTimeout(() => { btn.textContent = label; }, 1200);
+}
+
+function initTraceCopy() {
+  document.getElementById('trace-body').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest ? ev.target.closest('[data-trace-copy]') : null;
+    if (!btn) return;
+    const step = traceSteps[Number(btn.getAttribute('data-trace-copy'))];
+    if (!step || !step.data) return;
+    await copyToClipboard(JSON.stringify(step.data, null, 2));
+    flash(btn, 'Copied');
+  });
+  const all = document.getElementById('trace-copy-all');
+  all.onclick = async () => {
+    if (!traceSteps.length) return;
+    await copyToClipboard(allStepsJson());
+    flash(all, 'Copied');
+  };
+}
+
+function renderTools(tools, locked = []) {
   const list = document.getElementById('tools-list');
-  if (!tools.length) {
-    list.innerHTML = '<li class="tools-empty">No tools returned — Kong\'s policy may be denying all tools to this token\'s scope</li>';
-    return;
-  }
-  list.innerHTML = tools.map(t => `
-    <li>
+  const item = (t, cls = '') => `
+    <li class="${cls}">
       <div class="tool-name">${esc(t.name)}</div>
       ${t.description ? `<div class="tool-desc">${esc(t.description.slice(0, 80))}${t.description.length > 80 ? '…' : ''}</div>` : ''}
-    </li>`).join('');
+    </li>`;
+  let html = '';
+  if (!tools.length) {
+    html += '<li class="tools-empty">No tools returned — Kong\'s policy may be denying all tools to this token\'s scope</li>';
+  } else {
+    html += tools.map(t => item(t)).join('');
+  }
+  if (locked.length) {
+    html += `<li class="tools-sub">Known to the agent, not in this token's scope · Kong will refuse these</li>`;
+    html += locked.map(t => item(t, 'locked')).join('');
+  }
+  list.innerHTML = html;
 }
 
 async function sendMessage() {
@@ -555,23 +1137,27 @@ function addMessage(role, text, toolCalls = []) {
   let tcHtml = '';
   if (toolCalls.length) {
     tcHtml = `<div class="tool-calls">${toolCalls.map(tc => `
-      <details class="tool-call">
+      <details class="tool-call${tc.blocked ? ' blocked' : ''}"${tc.blocked ? ' open' : ''}>
         <summary>
           <span class="tc-name">${esc(tc.name)}</span>
-          ${tc.isError ? '<span class="tc-err">error</span>' : ''}
+          ${tc.blocked ? '<span class="tc-blocked">🚫 BLOCKED BY KONG POLICY · 403</span>' : tc.isError ? '<span class="tc-err">error</span>' : ''}
           <span class="tc-ms">${tc.ms}ms</span>
         </summary>
         <div class="tool-call-body">
           <div class="tc-label">Input</div>
           <pre>${esc(JSON.stringify(tc.args, null, 2))}</pre>
-          <div class="tc-label" style="margin-top:6px">Result</div>
-          <pre>${esc(tc.result.slice(0, 2000))}${tc.result.length > 2000 ? '\n…(truncated)' : ''}</pre>
+          <div class="tc-label" style="margin-top:6px">${tc.blocked ? 'Kong said' : 'Result'}</div>
+          <pre${tc.blocked ? ' class="refusal"' : ''}>${esc(tc.blocked ? blockedMessage(tc.result) : tc.result.slice(0, 2000))}${!tc.blocked && tc.result.length > 2000 ? '\n…(truncated)' : ''}</pre>
         </div>
       </details>`).join('')}</div>`;
   }
   div.innerHTML = `<div class="msg-avatar">${avatar}</div><div><div class="bubble">${esc(text)}</div>${tcHtml}</div>`;
   msgs.appendChild(div);
   msgs.scrollTop = msgs.scrollHeight;
+}
+
+function blockedMessage(result) {
+  try { return JSON.parse(result).message || result; } catch { return result; }
 }
 
 function addTyping() {

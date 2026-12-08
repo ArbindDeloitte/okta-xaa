@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build the OPA scope policy for Kong</title>
+<style>
+  :root { --ink:#1b2430; --muted:#5a6675; --line:#d9dee5; --bg:#f6f7f9; --card:#fff; --accent:#01a982; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 920px; margin: 0 auto; padding: 32px 20px 80px; }
+  h1 { font-size: 26px; margin: 0 0 6px; }
+  h2 { font-size: 18px; margin: 0 0 10px; }
+  .lede { color: var(--muted); margin: 0 0 22px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin: 0 0 16px; }
+  .step { position: relative; padding-left: 64px; }
+  .step .n { position:absolute; left:18px; top:16px; width:32px; height:32px; border-radius:50%; background:var(--ink); color:#fff; font-weight:700; display:flex; align-items:center; justify-content:center; }
+  .where { display:inline-block; font-size:12px; font-weight:600; padding:3px 10px; border-radius:999px; margin: 0 0 10px; }
+  .where.ssm { background:#e6f0ff; color:#0b4aa8; }
+  .where.konnect { background:#e3f6ee; color:#06694d; }
+  .where.laptop { background:#fff0d9; color:#8a5200; }
+  .code { position:relative; margin: 10px 0; }
+  .code pre { margin:0; background:#16202c; color:#e6edf3; border-radius:8px; padding:14px 16px; overflow:auto; font:13px/1.5 ui-monospace, Consolas, "Courier New", monospace; max-height: 520px; }
+  .copy { position:absolute; top:8px; right:8px; z-index:1; background:#2b3a4b; color:#fff; border:0; border-radius:6px; padding:4px 10px; font-size:12px; cursor:pointer; }
+  .copy:hover { background:var(--accent); }
+  .expect { border-left:4px solid var(--accent); background:#f1faf7; padding:8px 12px; border-radius:0 6px 6px 0; margin:10px 0; }
+  .warn { border-left:4px solid #d98200; background:#fff7e8; padding:8px 12px; border-radius:0 6px 6px 0; margin:10px 0; }
+  table { border-collapse: collapse; width:100%; margin:10px 0; font-size:14px; }
+  th, td { text-align:left; border:1px solid var(--line); padding:6px 10px; vertical-align:top; }
+  th { background:#eef1f5; }
+  code.i { background:#eef1f5; padding:1px 5px; border-radius:4px; font:13px ui-monospace, Consolas, monospace; }
+  ol, ul { margin: 6px 0 6px 20px; padding:0; }
+  .legend span { margin-right: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Build the OPA scope policy for Kong</h1>
+  <p class="lede">Goal: Kong checks the access token, then asks a small OPA server whether the token's <code class="i">scope</code> allows the MCP tool being called. A token without <code class="i">orders:write</code> gets a 403 on <code class="i">cancel_order</code>.</p>
+
+  <div class="card">
+    <h2>Where each step runs</h2>
+    <p class="legend"><span class="where ssm">Run in: AWS SSM terminal on <b>kong-ai-gateway</b></span> <span class="where konnect">Do in: Konnect web UI</span> <span class="where laptop">Run on: your laptop</span></p>
+    <ul>
+      <li><b>AWS SSM terminal:</b> AWS Console &rarr; EC2 &rarr; Instances &rarr; tick <b>kong-ai-gateway</b> &rarr; <b>Connect</b> &rarr; <b>Session Manager</b> &rarr; <b>Connect</b>. This is a Linux shell on the Kong data-plane box (<code class="i">18.216.235.230</code>). Steps 1 to 7 all happen in this one session. Do not use the app EC2 box (<code class="i">3.17.100.182</code>).</li>
+      <li><b>Konnect UI:</b> Konnect &rarr; AI Gateway &rarr; <b>hpe-gateway</b> (org Deloitte_HPE_PoV).</li>
+      <li><b>Your laptop:</b> the <code class="i">Okta-XAA</code> project folder, where <code class="i">.env</code> lives.</li>
+    </ul>
+    <div class="warn"><b>What is verified and what is not.</b> The policy and test files below are embedded straight from <code class="i">packages/agent-kong/opa/</code>. The Rego unit tests have <b>not been run yet</b>, because OPA is not installed on the machine this was written on, so Step 4 is their first run. The Konnect field names come from Kong's UC3 guide and have not been tried against your gateway yet.</div>
+    <p>The OPA image is pinned to <code class="i">openpolicyagent/opa:1.23.0</code>, the version Kong's UC3 reference uses.</p>
+  </div>
+
+  <div class="card step"><div class="n">1</div>
+    <h2>Open the Kong box and check Kong is running</h2>
+    <span class="where ssm">Run in: AWS SSM terminal on <b>kong-ai-gateway</b></span>
+    <p>Open the Session Manager shell as described above, then paste:</p>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk1', this)">Copy</button><pre><code id="blk1" data-lang="bash">sudo docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'</code></pre></div>
+    <div class="expect"><b>Expect:</b> one row for the Kong gateway container with status <code class="i">Up ...</code>. If the table is empty, stop: Kong is down and nothing below will work.</div>
+  </div>
+
+  <div class="card step"><div class="n">2</div>
+    <h2>Create the policy files</h2>
+    <span class="where ssm">Run in: AWS SSM terminal on <b>kong-ai-gateway</b></span>
+    <p>Paste these four blocks <b>one at a time</b>, waiting for the prompt to come back after each. Paste each block completely, including its last <code class="i">EOF</code> line. Do not edit anything inside them.</p>
+    <p><b>2a.</b> Folder</p>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk2', this)">Copy</button><pre><code id="blk2" data-lang="bash">sudo mkdir -p /opt/opa</code></pre></div>
+    <p><b>2b.</b> <code class="i">scope_policy.rego</code>: the rules (57 lines)</p>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk3', this)">Copy</button><pre><code id="blk3" data-lang="bash">sudo tee /opt/opa/scope_policy.rego &gt; /dev/null &lt;&lt;'EOF'
+# Per-tool authorization for the Retail Portal MCP server, decided from the access token's scope claim.
+# Kong's `opa` policy sends the request (headers + parsed JSON-RPC body) here AFTER the OIDC auth strategy has
+# already verified signature, issuer, audience and expiry, so this policy only decodes the token, it does not verify it.
+package retail.mcp
+
+import rego.v1
+
+default decision := {"allow": false, "status": 403, "message": "Refused by policy: no rule allows this request"}
+
+http := input.request.http
+
+bearer := substring(http.headers.authorization, 7, -1) if startswith(lower(http.headers.authorization), "bearer ")
+
+claims := payload if {
+  [_, payload, _] := io.jwt.decode(bearer)
+}
+
+# retail-auth issues `scope` as one space-separated string; Okta-native tokens use a `scp` array. Accept both.
+scopes contains s if {
+  some s in split(claims.scope, " ")
+  s != ""
+}
+
+scopes contains s if some s in claims.scp
+
+agent := claims.client_id
+
+# Kill switch (like Kong UC4): put an agent client_id in data.retail.blocked_agents.
+agent_blocked if agent in data.retail.blocked_agents
+
+# Only a single JSON-RPC object is understood; batches (arrays) and non-JSON bodies fall through to the default deny.
+rpc := http.parsed_body if is_object(http.parsed_body)
+
+tool := rpc.params.name if rpc.method == "tools/call"
+
+# initialize, tools/list, notifications... carry no tool; let them through for an identified agent.
+other_method if {
+  rpc.method != "tools/call"
+  is_string(agent)
+}
+
+# Streamable-HTTP clients also open GET (SSE) and DELETE (end session) with no body.
+stream_request if {
+  http.method in {"GET", "DELETE"}
+  is_string(agent)
+}
+
+required := data.retail.tool_scopes[tool]
+
+tool_permitted if required in scopes
+
+decision := {"allow": false, "status": 403, "message": "Refused by policy: the agent is blocked"} if agent_blocked
+else := {"allow": true} if other_method
+else := {"allow": true} if stream_request
+else := {"allow": true} if tool_permitted
+else := {"allow": false, "status": 403, "message": sprintf("Refused by policy: tool %s requires scope %s", [tool, required])} if required
+else := {"allow": false, "status": 403, "message": sprintf("Refused by policy: tool %s is not known to this policy", [tool])} if tool
+EOF
+</code></pre></div>
+    <p><b>2c.</b> <code class="i">data.json</code>: which scope each tool needs (15 lines). To change what a tool requires, edit this file, not the rules.</p>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk4', this)">Copy</button><pre><code id="blk4" data-lang="bash">sudo tee /opt/opa/data.json &gt; /dev/null &lt;&lt;'EOF'
+{
+  "retail": {
+    "blocked_agents": [],
+    "tool_scopes": {
+      "search_products": "products:read",
+      "check_inventory": "inventory:read",
+      "list_orders": "orders:read",
+      "get_order": "orders:read",
+      "get_customer": "customers:read",
+      "cancel_order": "orders:write",
+      "create_return": "returns:write",
+      "list_returns": "returns:read"
+    }
+  }
+}
+EOF
+</code></pre></div>
+    <p><b>2d.</b> <code class="i">scope_policy_test.rego</code>: 12 unit tests (94 lines)</p>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk5', this)">Copy</button><pre><code id="blk5" data-lang="bash">sudo tee /opt/opa/scope_policy_test.rego &gt; /dev/null &lt;&lt;'EOF'
+package retail.mcp_test
+
+import rego.v1
+
+import data.retail.mcp
+
+all_scopes := "products:read inventory:read orders:read customers:read orders:write returns:read returns:write"
+
+# HS256 signing is only for building test tokens; the policy never verifies signatures (Kong did that already).
+jwt(claims) := io.jwt.encode_sign({"alg": "HS256", "typ": "JWT"}, claims, {"kty": "oct", "k": "dGVzdA"})
+
+call(scope, tool) := {"request": {"http": {
+  "method": "POST",
+  "headers": {"authorization": concat(" ", ["Bearer", jwt({"scope": scope, "client_id": "0oa15vur0mzBtAu3j1d8", "sub": "00u1"})])},
+  "parsed_body": {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {}}},
+}}}
+
+test_read_tool_allowed_with_scope if {
+  mcp.decision == {"allow": true} with input as call(all_scopes, "list_orders")
+}
+
+test_two_tools_share_one_scope if {
+  mcp.decision == {"allow": true} with input as call("orders:read", "get_order")
+}
+
+test_write_tool_denied_without_scope if {
+  d := mcp.decision with input as call("orders:read products:read", "cancel_order")
+  d.allow == false
+  d.status == 403
+  d.message == "Refused by policy: tool cancel_order requires scope orders:write"
+}
+
+test_write_tool_allowed_with_scope if {
+  mcp.decision == {"allow": true} with input as call("orders:read orders:write", "cancel_order")
+}
+
+test_scope_is_whole_word_not_substring if {
+  d := mcp.decision with input as call("orders:readonly", "list_orders")
+  d.allow == false
+}
+
+test_unknown_tool_denied if {
+  d := mcp.decision with input as call(all_scopes, "drop_tables")
+  d.allow == false
+  d.message == "Refused by policy: tool drop_tables is not known to this policy"
+}
+
+test_okta_style_scp_array_accepted if {
+  inp := {"request": {"http": {
+    "method": "POST",
+    "headers": {"authorization": concat(" ", ["Bearer", jwt({"scp": ["orders:read"], "client_id": "x"})])},
+    "parsed_body": {"method": "tools/call", "params": {"name": "list_orders"}},
+  }}}
+  mcp.decision == {"allow": true} with input as inp
+}
+
+test_initialize_and_tools_list_pass if {
+  every m in ["initialize", "tools/list", "notifications/initialized"] {
+    inp := {"request": {"http": {
+      "method": "POST",
+      "headers": {"authorization": concat(" ", ["Bearer", jwt({"scope": "x", "client_id": "a"})])},
+      "parsed_body": {"method": m},
+    }}}
+    mcp.decision == {"allow": true} with input as inp
+  }
+}
+
+test_batch_body_denied if {
+  inp := {"request": {"http": {
+    "method": "POST",
+    "headers": {"authorization": concat(" ", ["Bearer", jwt({"scope": all_scopes, "client_id": "a"})])},
+    "parsed_body": [{"method": "tools/call", "params": {"name": "list_orders"}}],
+  }}}
+  mcp.decision.allow == false with input as inp
+}
+
+test_blocked_agent_refused_even_with_scope if {
+  d := mcp.decision with input as call(all_scopes, "list_orders") with data.retail.blocked_agents as ["0oa15vur0mzBtAu3j1d8"]
+  d.allow == false
+  d.message == "Refused by policy: the agent is blocked"
+}
+
+test_get_stream_allowed_for_identified_agent if {
+  inp := {"request": {"http": {
+    "method": "GET",
+    "headers": {"authorization": concat(" ", ["Bearer", jwt({"scope": "x", "client_id": "a"})])},
+  }}}
+  mcp.decision == {"allow": true} with input as inp
+}
+
+test_no_token_denied if {
+  inp := {"request": {"http": {"method": "POST", "headers": {}, "parsed_body": {"method": "tools/call", "params": {"name": "list_orders"}}}}}
+  mcp.decision.allow == false with input as inp
+}
+EOF
+</code></pre></div>
+  </div>
+
+  <div class="card step"><div class="n">3</div>
+    <h2>Check the files arrived intact</h2>
+    <span class="where ssm">Run in: AWS SSM terminal on <b>kong-ai-gateway</b></span>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk6', this)">Copy</button><pre><code id="blk6" data-lang="bash">cd /opt/opa &amp;&amp; ls -l &amp;&amp; wc -l scope_policy.rego data.json scope_policy_test.rego &amp;&amp; sha256sum scope_policy.rego data.json scope_policy_test.rego</code></pre></div>
+    <div class="expect"><b>Expect these exact line counts and checksums:</b>
+      <table>
+        <tr><th>File</th><th>Lines</th><th>sha256</th></tr>
+        <tr><td>scope_policy.rego</td><td>57</td><td style="font:12px ui-monospace,Consolas,monospace;word-break:break-all">98e18492413963eb08c39dc70d815f98f62ce898e0380230b5f4a80676652b84</td></tr>
+        <tr><td>data.json</td><td>15</td><td style="font:12px ui-monospace,Consolas,monospace;word-break:break-all">b59cbab72098a7f6bb9d4f2663df8c7283e52619f48e2d92dab34059ed0fb6e9</td></tr>
+        <tr><td>scope_policy_test.rego</td><td>94</td><td style="font:12px ui-monospace,Consolas,monospace;word-break:break-all">57a5c0dddff6a99756607de0adcb2b98099e826fa96566481d1b6f314d4bae27</td></tr>
+      </table>
+      If a checksum differs, the paste was altered (often a terminal changing quotes or indentation). Re-paste that file's block from 2b/2c/2d.
+    </div>
+  </div>
+
+  <div class="card step"><div class="n">4</div>
+    <h2>Run the unit tests</h2>
+    <span class="where ssm">Run in: AWS SSM terminal on <b>kong-ai-gateway</b></span>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk7', this)">Copy</button><pre><code id="blk7" data-lang="bash">sudo docker run --rm -v /opt/opa:/policy:ro openpolicyagent/opa:1.23.0 test /policy -v</code></pre></div>
+    <div class="expect"><b>Expect:</b> twelve lines ending in <code class="i">PASS</code>, then <code class="i">PASS: 12/12</code>. The first run downloads the OPA image, which takes a few seconds.</div>
+    <p>If anything fails or errors, <b>stop here</b> and send me the full output. Do not continue until this is green.</p>
+  </div>
+
+  <div class="card step"><div class="n">5</div>
+    <h2>Start OPA</h2>
+    <span class="where ssm">Run in: AWS SSM terminal on <b>kong-ai-gateway</b></span>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk8', this)">Copy</button><pre><code id="blk8" data-lang="bash">sudo docker run -d --name opa --restart unless-stopped \
+  -p 172.17.0.1:8181:8181 -v /opt/opa:/policy:ro \
+  openpolicyagent/opa:1.23.0 run --server --addr :8181 --set decision_logs.console=true \
+  /policy/scope_policy.rego /policy/data.json</code></pre></div>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk9', this)">Copy</button><pre><code id="blk9" data-lang="bash">sleep 2; curl -s http://172.17.0.1:8181/health; echo</code></pre></div>
+    <div class="expect"><b>Expect:</b> <code class="i">{}</code> from the health check. OPA is now listening on <code class="i">172.17.0.1:8181</code>, the Docker bridge address, so it is reachable from the Kong container and not from the internet. The <code class="i">--restart unless-stopped</code> flag brings it back after a reboot.</div>
+    <p>If it says <i>container name "/opa" is already in use</i>, run <code class="i">sudo docker rm -f opa</code> and repeat the first command.</p>
+  </div>
+
+  <div class="card step"><div class="n">6</div>
+    <h2>Ask OPA a few questions directly</h2>
+    <span class="where ssm">Run in: AWS SSM terminal on <b>kong-ai-gateway</b></span>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk10', this)">Copy</button><pre><code id="blk10" data-lang="bash"># A fake token: header {"alg":"none"}, payload below, signature "sig". OPA only decodes it, so no real signature is needed.
+P=$(echo -n '{"scope":"orders:read inventory:read","client_id":"test-agent"}' | base64 -w0 | tr '+/' '-_' | tr -d '=')
+T="eyJhbGciOiJub25lIn0.$P.c2ln"
+
+for tool in list_orders cancel_order; do
+  echo "== tools/call $tool"
+  curl -s http://172.17.0.1:8181/v1/data/retail/mcp/decision \
+    -d "{\"input\":{\"request\":{\"http\":{\"method\":\"POST\",\"headers\":{\"authorization\":\"Bearer $T\"},\"parsed_body\":{\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\"}}}}}}"
+  echo
+done
+
+echo "== tools/list"
+curl -s http://172.17.0.1:8181/v1/data/retail/mcp/decision \
+  -d "{\"input\":{\"request\":{\"http\":{\"method\":\"POST\",\"headers\":{\"authorization\":\"Bearer $T\"},\"parsed_body\":{\"method\":\"tools/list\"}}}}}"
+echo</code></pre></div>
+    <div class="expect"><b>Expect, in order:</b>
+      <ul>
+        <li><code class="i">list_orders</code> &rarr; <code class="i">{"result":{"allow":true}}</code></li>
+        <li><code class="i">cancel_order</code> &rarr; a result with <code class="i">"allow":false</code>, <code class="i">"status":403</code> and the message <code class="i">Refused by policy: tool cancel_order requires scope orders:write</code></li>
+        <li><code class="i">tools/list</code> &rarr; <code class="i">{"result":{"allow":true}}</code></li>
+      </ul>
+      The token's scope is <code class="i">orders:read inventory:read</code>, which is why reading is allowed and cancelling is not.
+    </div>
+    <p>An empty <code class="i">{}</code> for a tool call usually means the token could not be decoded (a typo in the token lines). Re-paste the block exactly.</p>
+  </div>
+
+  <div class="card step"><div class="n">7</div>
+    <h2>Confirm the Kong container can reach OPA</h2>
+    <span class="where ssm">Run in: AWS SSM terminal on <b>kong-ai-gateway</b></span>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk11', this)">Copy</button><pre><code id="blk11" data-lang="bash">KONG=$(sudo docker ps --format '{{.Names}}' | grep -i kong | head -n1); echo "kong container: $KONG"
+sudo docker run --rm --network container:$KONG busybox wget -qO- http://172.17.0.1:8181/health; echo</code></pre></div>
+    <div class="expect"><b>Expect:</b> the Kong container name, then <code class="i">{}</code>. This is the exact network path Kong will use. If it fails with a timeout or "connection refused", do not go on: Kong would answer every request with a 500.</div>
+  </div>
+
+  <div class="card step"><div class="n">8</div>
+    <h2>Create the OPA policy in Konnect</h2>
+    <span class="where konnect">Do in: Konnect web UI</span>
+    <p>Konnect &rarr; AI Gateway &rarr; <b>hpe-gateway</b> &rarr; the <b>Policies</b> section &rarr; create a new policy of type <b>OPA</b> with these values:</p>
+    <table>
+      <tr><th>Field</th><th>Value</th></tr>
+      <tr><td>Name</td><td><code class="i">retail-opa-scope</code></td></tr>
+      <tr><td>Enabled</td><td>on</td></tr>
+      <tr><td>Global</td><td>off (it is attached to the MCP server in the next step)</td></tr>
+      <tr><td>OPA host</td><td><code class="i">172.17.0.1</code></td></tr>
+      <tr><td>OPA port</td><td><code class="i">8181</code> (Kong's own sample says 18181; that is their setup, ours listens on 8181)</td></tr>
+      <tr><td>OPA protocol</td><td><code class="i">http</code></td></tr>
+      <tr><td>OPA path</td><td><code class="i">/v1/data/retail/mcp/decision</code></td></tr>
+      <tr><td>Include parsed JSON body in OPA input</td><td><b>on</b>. Without this every tool call is denied.</td></tr>
+      <tr><td>Include consumer in OPA input</td><td>on</td></tr>
+      <tr><td>All other <i>include ... in OPA input</i> options</td><td>off</td></tr>
+    </table>
+    <div class="warn">A policy named <code class="i">ref-opa-user-agent-tool</code> may already exist in hpe-gateway from Kong's reference setup. Leave it alone. It points at a different OPA path and rules.</div>
+    <p><b>If the UI has no policy form</b>, create it through the API instead. First save this as <code class="i">opa-policy.json</code> on your laptop:</p>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk12', this)">Copy</button><pre><code id="blk12" data-lang="json">{
+  "type": "opa",
+  "name": "retail-opa-scope",
+  "enabled": true,
+  "global": false,
+  "config": {
+    "opa_host": "172.17.0.1",
+    "opa_port": 8181,
+    "opa_protocol": "http",
+    "opa_path": "/v1/data/retail/mcp/decision",
+    "ssl_verify": true,
+    "include_parsed_json_body_in_opa_input": true,
+    "include_consumer_in_opa_input": true,
+    "include_body_in_opa_input": false,
+    "include_route_in_opa_input": false,
+    "include_service_in_opa_input": false,
+    "include_uri_captures_in_opa_input": false
+  }
+}</code></pre></div>
+    <p>Then, <span class="where laptop">Run on: your laptop (Git Bash)</span>:</p>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk13', this)">Copy</button><pre><code id="blk13" data-lang="bash">export KONNECT_TOKEN='&lt;paste your Konnect personal access token&gt;'
+export GATEWAY_ID='&lt;hpe-gateway id, from its Overview page in Konnect&gt;'
+export KONNECT_API="https://us.api.konghq.com/v1/ai-gateways/$GATEWAY_ID"
+
+curl -sS -X POST "$KONNECT_API/policies" \
+  -H "Authorization: Bearer $KONNECT_TOKEN" -H "Content-Type: application/json" \
+  -d @opa-policy.json
+# 201 = created.  409 = it already exists: use  -X PUT "$KONNECT_API/policies/retail-opa-scope"  instead.</code></pre></div>
+    <p>Never paste the Konnect token into chat or commit it.</p>
+  </div>
+
+  <div class="card step"><div class="n">9</div>
+    <h2>Attach the policy to the MCP server, and remove the old tool ACLs</h2>
+    <span class="where konnect">Do in: Konnect web UI</span>
+    <ol>
+      <li>Konnect &rarr; hpe-gateway &rarr; <b>MCP Servers</b> &rarr; <b>hpe-order-portal-mcp</b> &rarr; Edit.</li>
+      <li>In the <b>Policies</b> field, select <code class="i">retail-opa-scope</code>. Save.</li>
+      <li>Remove or disable the native per-tool ACLs you added earlier (the ones with <i>Evaluate against: OAuth access token</i> and <code class="i">.scope | split(" ")</code>). If they stay, they can answer first with their own 403 and you will not see the OPA message.</li>
+      <li>Leave the <b>auth strategy</b> alone. It must stay, because it validates the token before OPA is asked.</li>
+    </ol>
+    <p><b>If the edit form has no Policies field</b> (passthrough servers may not show it), use the API. <span class="where laptop">Run on: your laptop (Git Bash)</span>:</p>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk14', this)">Copy</button><pre><code id="blk14" data-lang="bash"># 1. Read the MCP server as it is now
+curl -sS "$KONNECT_API/mcp-servers/hpe-order-portal-mcp" -H "Authorization: Bearer $KONNECT_TOKEN" &gt; mcp-server.json
+
+# 2. Edit mcp-server.json: add   "policies": ["retail-opa-scope"]   at the top level
+#    (delete read-only fields such as id / created_at / updated_at if the PUT is rejected for them).
+
+# 3. Put it back
+curl -sS -X PUT "$KONNECT_API/mcp-servers/hpe-order-portal-mcp" \
+  -H "Authorization: Bearer $KONNECT_TOKEN" -H "Content-Type: application/json" \
+  -d @mcp-server.json</code></pre></div>
+  </div>
+
+  <div class="card step"><div class="n">10</div>
+    <h2>Test a denial end to end</h2>
+    <span class="where laptop">Run on: your laptop</span>
+    <p>agent-kong has a built-in access selector, so no <code class="i">.env</code> edit is needed. If you still have an <code class="i">AGENT_KONG_SCOPES=...</code> line in <code class="i">.env</code>, delete it; it is ignored now.</p>
+    <ol>
+      <li>In the terminal running agent-kong, stop it (Ctrl+C) and start it again so it picks up the new code:
+        <div class="code"><button class="copy" type="button" onclick="copyBlock('blk15', this)">Copy</button><pre><code id="blk15" data-lang="bash">npm run dev:agent-kong</code></pre></div>
+      </li>
+      <li>Open <code class="i">http://localhost:3700</code> and sign in.</li>
+      <li>In the sidebar, under <b>Access for this session</b>, choose <b>Read-only</b> (<code class="i">orders:read products:read</code>), then click <b>Run Direct XAA</b>.</li>
+      <li>Ask: <i>Which orders are still processing?</i> This should work.</li>
+      <li>Ask: <i>Cancel order SO-10005, the account changed their requirements.</i> This should be refused.</li>
+    </ol>
+    <div class="expect"><b>Expect:</b> the tool call shows a red <b>BLOCKED BY KONG POLICY &middot; 403</b> chip, expanded, with Kong's message <code class="i">Refused by policy: tool cancel_order requires scope orders:write</code>. The agent then explains it lacks permission. Listing orders still returns real data. In the sidebar, <code class="i">cancel_order</code> appears under <i>Known to the agent, not in this token's scope</i>.</div>
+    <div class="warn">The portal itself hides write tools from a read-only token, so the agent would never try <code class="i">cancel_order</code> on its own. agent-kong therefore keeps a copy of the full tool list (<code class="i">packages/agent-kong/src/catalog.ts</code>) and offers it to the model, which is what lets the call reach Kong. Set <code class="i">AGENT_KONG_ADVERTISE_ALL_TOOLS=false</code> to turn that off.</div>
+    <p>To see OPA's side, go back to the SSM terminal:</p>
+    <span class="where ssm">Run in: AWS SSM terminal on <b>kong-ai-gateway</b></span>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk16', this)">Copy</button><pre><code id="blk16" data-lang="bash">sudo docker logs opa --tail 5</code></pre></div>
+    <p>Each request Kong sent appears as a decision-log line with the input and the result.</p>
+  </div>
+
+  <div class="card step"><div class="n">11</div>
+    <h2>Switch to Full access and test again</h2>
+    <span class="where laptop">Run on: your laptop</span>
+    <ol>
+      <li>In the same page, choose <b>Full access</b>. The button changes to <b>Reconnect as Full access</b>; click it. The chat starts fresh.</li>
+      <li>Ask it to cancel an order. With <code class="i">orders:write</code> in the token, OPA allows it and the cancellation goes through.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>If something goes wrong</h2>
+    <table>
+      <tr><th>What you see</th><th>Likely cause and fix</th></tr>
+      <tr><td>Every call returns 500</td><td>Kong cannot reach OPA. Re-run Step 7, confirm the policy host is <code class="i">172.17.0.1</code> and port <code class="i">8181</code>, and check <code class="i">sudo docker ps</code> shows <code class="i">opa</code> running.</td></tr>
+      <tr><td>Every call returns 403 "no rule allows this request"</td><td><i>Include parsed JSON body in OPA input</i> is off in the policy, or the OPA path is wrong. The path must be exactly <code class="i">/v1/data/retail/mcp/decision</code>.</td></tr>
+      <tr><td>403 with a different message, not "Refused by policy"</td><td>An old native tool ACL is still attached (Step 9, item 3).</td></tr>
+      <tr><td>401 for everything</td><td>The auth strategy rejected the token (expired after 600s, wrong audience, or the strategy was changed). OPA is never asked in this case.</td></tr>
+      <tr><td>Allowed when it should be denied</td><td>The token has more scope than you think. Decode the access token and read its <code class="i">scope</code> claim. Also check <code class="i">sudo docker logs opa</code> for the input OPA saw.</td></tr>
+      <tr><td>Changed <code class="i">data.json</code> or the rules and nothing changed</td><td>Restart OPA: <code class="i">sudo docker restart opa</code></td></tr>
+    </table>
+    <p><b>Roll back:</b> detach the policy from the MCP server in Konnect, then on the SSM terminal:</p>
+    <div class="code"><button class="copy" type="button" onclick="copyBlock('blk17', this)">Copy</button><pre><code id="blk17" data-lang="bash">sudo docker rm -f opa</code></pre></div>
+  </div>
+</main>
+<script>
+function copyBlock(id, btn) {
+  var text = document.getElementById(id).textContent;
+  var done = function () { var t = btn.textContent; btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = t; }, 1200); };
+  if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(done); }
+  else { var ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done(); }
+}
+</script>
+</body>
+</html>

@@ -152,5 +152,17 @@ export const returns: ReturnRequest[] = [
   rma('RMA-5005', 'SO-10010', 'HPE-2003', 1, 'Memory kit not recognised by the server', 'approved', 5, 'ava.support@hpe.example'),
 ];
 
-let returnSeq = 5005;
+const SEED_RETURN_SEQ = 5005;
+let returnSeq = SEED_RETURN_SEQ;
 export const nextReturnId = () => `RMA-${++returnSeq}`;
+
+// Demo reset: put orders and returns back to exactly what they were at startup (un-cancel orders, drop RMAs that were
+// created through the tools). The arrays are exported constants other modules hold references to, so they are
+// restored in place. Nothing else in the sample data is ever mutated.
+const seed = { orders: structuredClone(orders), returns: structuredClone(returns) };
+export function resetDemoData(): { orders: number; returns: number } {
+  orders.splice(0, orders.length, ...structuredClone(seed.orders));
+  returns.splice(0, returns.length, ...structuredClone(seed.returns));
+  returnSeq = SEED_RETURN_SEQ;
+  return { orders: orders.length, returns: returns.length };
+}

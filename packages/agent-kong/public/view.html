@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Call history · Ops Agent via Kong</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --surface: #fff; --border: #e4e7ec; --text: #1b2430; --muted: #667085;
+    --accent: #01a982; --accent-dark: #00755a; --danger: #b42318; --success: #067647; --kong: #1a2332;
+    --user-bubble: #e1f5ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f141b; --surface: #171e27; --border: #2a3441; --text: #e7ecf3; --muted: #98a2b3; --accent: #2fd3a7; --accent-dark: #4fe0b8; --kong: #0b2540; --user-bubble: #143329; }
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font: 14px/1.5 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  header { display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .hpe { background: var(--accent); color: #fff; font-weight: 700; font-size: 11px; padding: 2px 7px; border-radius: 4px; letter-spacing: .04em; }
+  .kong { background: var(--kong); color: #fff; font-weight: 700; font-size: 11px; padding: 2px 7px; border-radius: 4px; letter-spacing: .04em; }
+  h1 { font-size: 15px; font-weight: 600; }
+  .spacer { flex: 1; }
+  .stat { font-size: 12px; color: var(--muted); }
+  select, button, a.btn { font: inherit; font-size: 12px; padding: 5px 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 6px; cursor: pointer; text-decoration: none; }
+  button:hover, a.btn:hover { border-color: var(--accent); }
+  label.chk { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  .live { font-size: 11px; font-weight: 700; color: var(--muted); }
+  .live.on { color: var(--success); }
+  .live.on::before { content: "● "; }
+  main { flex: 1; display: grid; grid-template-columns: 390px 1fr; min-height: 0; }
+  #list { border-right: 1px solid var(--border); overflow-y: auto; background: var(--surface); }
+  #detail { overflow-y: auto; padding: 16px 20px 40px; }
+  .item { padding: 10px 14px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .item:hover { background: var(--bg); }
+  .item.sel { background: var(--bg); box-shadow: 3px 0 0 var(--accent) inset; }
+  .item .l1 { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); }
+  .item .l1 .k { font-weight: 700; text-transform: uppercase; letter-spacing: .04em; font-size: 10.5px; }
+  .item .l2 { margin: 3px 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .item .l3 { font-size: 11.5px; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .pill { font-size: 10.5px; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
+  .pill.ok { background: rgba(6,118,71,.12); color: var(--success); border-color: rgba(6,118,71,.35); }
+  .pill.bad { background: rgba(180,35,24,.12); color: var(--danger); border-color: rgba(180,35,24,.35); }
+  .pill.run { background: rgba(217,130,0,.14); color: #a15c00; border-color: rgba(217,130,0,.4); }
+  .empty { padding: 40px 20px; color: var(--muted); text-align: center; }
+  #detail .wrap { max-width: 980px; }
+  .json { font-size: 12px; margin-top: 12px; }
+  .json a { color: var(--accent-dark); }
+  #signin { display: none; margin: 60px auto; max-width: 420px; text-align: center; }
+  #signin a { display: inline-block; margin-top: 12px; padding: 9px 22px; background: var(--accent); color: #fff; border-radius: 8px; font-weight: 600; text-decoration: none; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } #list { max-height: 38vh; } }
+</style>
+</head>
+<body>
+<header>
+  <span class="hpe">HPE</span><span class="kong">KONG</span>
+  <h1>Call history</h1>
+  <span class="stat" id="stats"></span>
+  <span class="spacer"></span>
+  <span class="live" id="live">connecting…</span>
+  <label class="chk"><input type="checkbox" id="follow" checked> Follow newest</label>
+  <select id="f-kind" title="Filter by type">
+    <option value="all">All types</option>
+    <option value="chat">Chat messages</option>
+    <option value="connect">Connect</option>
+    <option value="reset">Reset</option>
+  </select>
+  <select id="f-out" title="Filter by outcome">
+    <option value="all">All outcomes</option>
+    <option value="blocked">Blocked by Kong</option>
+    <option value="ok">Completed</option>
+    <option value="error">Errors</option>
+  </select>
+  <button id="clear" type="button" title="Forget every stored call">Clear history</button>
+  <a class="btn" href="/">&larr; Back to the agent</a>
+</header>
+
+<div id="signin">
+  <p><b>Sign in to see the call history.</b></p>
+  <p style="color:var(--muted);margin-top:6px">The history shows tokens' claims and tool results, so it is only available to signed-in users.</p>
+  <a href="/login">Sign in with Okta</a>
+</div>
+
+<main id="main">
+  <div id="list"></div>
+  <div id="detail"><div class="wrap"><div id="flow"></div><div class="json" id="json"></div></div><div class="empty" id="none">No calls yet. Use the agent and they appear here, live.</div></div>
+</main>
+
+<script src="/flow.js"></script>
+<script>
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $ = id => document.getElementById(id);
+
+const summaries = new Map();   // id -> summary (every run)
+const full = new Map();        // id -> full run, once loaded or streamed
+let selected = null;
+const view = Flow.mount($('flow'));
+
+function summarize(r) {
+  return {
+    id: r.id, kind: r.kind, startedAt: r.startedAt, ms: r.ms, user: r.user, profile: r.profile, message: r.message,
+    outcome: r.outcome, grantedScope: r.grantedScope, hops: r.hops.length,
+    blockedTools: r.hops.filter(h => h.kind === 'mcp' && h.status === 403).map(h => String((h.info && (h.info.tool || h.info['JSON-RPC method'])) || '')),
+  };
+}
+
+function title(s) {
+  if (s.kind === 'chat') return s.message ? '“' + s.message + '”' : 'Chat message';
+  if (s.kind === 'connect') return 'Connect' + (s.profile ? ' as ' + s.profile : '');
+  return 'Reset demo data';
+}
+
+function matches(s) {
+  const k = $('f-kind').value, o = $('f-out').value;
+  return (k === 'all' || s.kind === k) && (o === 'all' || s.outcome === o);
+}
+
+function renderList() {
+  const all = [...summaries.values()].sort((a, b) => b.startedAt - a.startedAt);
+  const shown = all.filter(matches);
+  const blocked = all.filter(s => s.outcome === 'blocked').length;
+  $('stats').textContent = all.length + ' run' + (all.length === 1 ? '' : 's') + (blocked ? ' · ' + blocked + ' blocked by Kong' : '');
+  $('list').innerHTML = shown.length ? shown.map(s => {
+    const o = Flow.OUTCOME[s.outcome] || Flow.OUTCOME.ok;
+    const blockedChips = (s.blockedTools || []).map(t => '<span class="pill bad">🚫 ' + esc(t) + '</span>').join('');
+    return '<div class="item' + (s.id === selected ? ' sel' : '') + '" data-id="' + s.id + '">' +
+      '<div class="l1"><span class="k">' + esc(s.kind) + '</span><span>' + new Date(s.startedAt).toLocaleTimeString() + '</span><span class="spacer"></span><span class="pill ' + o.cls + '">' + o.text + '</span></div>' +
+      '<div class="l2">' + esc(title(s)) + '</div>' +
+      '<div class="l3"><span>' + s.hops + ' call' + (s.hops === 1 ? '' : 's') + '</span>' + (s.ms !== undefined ? '<span>· ' + Flow.ms(s.ms) + '</span>' : '') + (s.profile && s.kind === 'chat' ? '<span>· ' + esc(s.profile) + '</span>' : '') + blockedChips + '</div>' +
+      '</div>';
+  }).join('') : '<div class="empty">' + (summaries.size ? 'No runs match the filters.' : 'No calls yet.') + '</div>';
+}
+
+async function select(id) {
+  selected = id;
+  renderList();
+  let run = full.get(id);
+  if (!run) {
+    const r = await fetch('/api/runs/' + id);
+    if (!r.ok) return;
+    run = await r.json();
+    full.set(id, run);
+  }
+  showDetail(run);
+}
+
+function showDetail(run) {
+  $('none').style.display = 'none';
+  view.show(run);
+  $('json').innerHTML = '<a href="/api/runs/' + run.id + '" target="_blank" rel="noopener">Raw JSON for this run &#8599;</a> &middot; run id <code>' + run.id + '</code>';
+}
+
+async function load() {
+  const r = await fetch('/api/runs');
+  if (r.status === 401) { $('signin').style.display = 'block'; $('main').style.display = 'none'; return false; }
+  const data = await r.json();
+  summaries.clear();
+  data.runs.forEach(s => summaries.set(s.id, s));
+  renderList();
+  const first = [...summaries.values()].sort((a, b) => b.startedAt - a.startedAt)[0];
+  if (first) select(first.id); else { $('flow').innerHTML = ''; $('json').innerHTML = ''; $('none').style.display = ''; }
+  return true;
+}
+
+function live() {
+  const es = new EventSource('/api/runs/stream?all=1');
+  es.onopen = () => { $('live').textContent = 'live'; $('live').classList.add('on'); };
+  es.onerror = () => { $('live').textContent = 'reconnecting…'; $('live').classList.remove('on'); };
+  es.addEventListener('run', e => {
+    const r = JSON.parse(e.data);
+    full.set(r.id, r);
+    summaries.set(r.id, summarize(r));
+    renderList();
+    if ($('follow').checked) select(r.id);
+  });
+  es.addEventListener('hop', e => {
+    const m = JSON.parse(e.data);
+    const r = full.get(m.runId);
+    if (!r) return;
+    r.hops.push(m.hop);
+    summaries.set(r.id, summarize(r));
+    renderList();
+    if (selected === r.id) showDetail(r);
+  });
+  es.addEventListener('end', e => {
+    const r = JSON.parse(e.data);
+    full.set(r.id, r);
+    summaries.set(r.id, summarize(r));
+    renderList();
+    if (selected === r.id) showDetail(r);
+  });
+  es.addEventListener('cleared', () => { full.clear(); selected = null; load(); });
+}
+
+$('list').addEventListener('click', e => {
+  const it = e.target.closest('.item');
+  if (it) { $('follow').checked = false; select(it.dataset.id); }
+});
+$('f-kind').onchange = $('f-out').onchange = renderList;
+$('clear').onclick = async () => {
+  if (!confirm('Forget every stored call? This cannot be undone.')) return;
+  await fetch('/api/runs/clear', { method: 'POST' });
+};
+
+load().then(ok => { if (ok) live(); });
+</script>
+</body>
+</html>
