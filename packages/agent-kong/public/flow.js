@@ -764,7 +764,83 @@
     };
   }
 
-  var api = { derive: derive, describe: describe, mount: mount, scrollDelta: scrollDelta, openHttp: openHttp, formatRequest: formatRequest, formatResponse: formatResponse, toCurl: toCurl, modalHtml: modalHtml, LANES: LANES, lanesFor: lanesFor, headerHtml: headerHtml, ms: ms, OUTCOME: OUTCOME, KIND_NAME: KIND_NAME };
+  // ── Live feed ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+  // The server pushes every call over Server-Sent Events. Some networks (corporate proxies, a buffering reverse proxy) hold a
+  // stream back until it closes, so nothing ever arrives. The server sends a "hello" event the moment a stream opens; if it has
+  // not arrived within `helloMs`, the feed gives up on the stream and polls instead, producing the same callbacks.
+  //   opts: streamUrl, listUrl (run summaries, newest first), runUrl(id) (one full run), helloMs, pollMs,
+  //         onRun(run) onHop(runId, hop) onEnd(run) onCleared() onStatus('live' | 'polling' | 'reconnecting')
+  // Returns { stop(), mode() }.
+  function liveFeed(opts) {
+    var Source = opts.EventSource || (typeof EventSource !== 'undefined' ? EventSource : null);
+    var doFetch = opts.fetch || (typeof fetch !== 'undefined' ? fetch.bind(root) : null);
+    var status = opts.onStatus || function () {};
+    var es = null, helloTimer = null, pollTimer = null, mode = 'connecting', stopped = false;
+
+    function startPolling() {
+      if (pollTimer || stopped) return;
+      if (es) { try { es.close(); } catch (e) { /* already closed */ } es = null; }
+      mode = 'polling';
+      status('polling');
+      var known = {}, primed = false, busy = false;
+      var keyOf = function (s) { return s.hops + '|' + s.outcome; };
+      var poll = function () {
+        if (busy || stopped) return Promise.resolve();
+        busy = true;
+        return doFetch(opts.listUrl).then(function (r) {
+          if (!r.ok) return null;
+          return r.json();
+        }).then(function (data) {
+          if (!data) return;
+          var list = data.runs || [];
+          if (primed && !list.length && Object.keys(known).length) { known = {}; opts.onCleared && opts.onCleared(); return; }
+          // oldest first, so "follow newest" ends up on the newest run
+          var todo = [];
+          list.slice().reverse().forEach(function (s) {
+            var prev = known[s.id];
+            if (prev === undefined && !primed) { known[s.id] = keyOf(s); return; } // what was there before the page opened is the baseline
+            if (prev === keyOf(s)) return;
+            todo.push(s);
+          });
+          return todo.reduce(function (chain, s) {
+            return chain.then(function () {
+              return doFetch(opts.runUrl(s.id)).then(function (r) { return r.ok ? r.json() : null; }).then(function (run) {
+                if (!run) return;
+                known[s.id] = keyOf(s);
+                if (s.outcome === 'running') opts.onRun && opts.onRun(run); else opts.onEnd && opts.onEnd(run);
+              });
+            });
+          }, Promise.resolve());
+        }).then(function () { primed = true; }, function () { /* a failed poll is retried on the next tick */ }).then(function () { busy = false; });
+      };
+      poll();
+      pollTimer = setInterval(poll, opts.pollMs || 1500);
+    }
+
+    if (Source) {
+      es = new Source(opts.streamUrl);
+      es.addEventListener('hello', function () {
+        if (stopped || mode === 'polling') return;
+        clearTimeout(helloTimer);
+        mode = 'live';
+        status('live');
+      });
+      es.onerror = function () { if (mode === 'live') status('reconnecting'); };
+      es.addEventListener('run', function (e) { opts.onRun && opts.onRun(JSON.parse(e.data)); });
+      es.addEventListener('hop', function (e) { var m = JSON.parse(e.data); opts.onHop && opts.onHop(m.runId, m.hop); });
+      es.addEventListener('end', function (e) { opts.onEnd && opts.onEnd(JSON.parse(e.data)); });
+      es.addEventListener('cleared', function () { opts.onCleared && opts.onCleared(); });
+      helloTimer = setTimeout(function () { if (mode !== 'live') startPolling(); }, opts.helloMs || 4000);
+    } else {
+      startPolling();
+    }
+    return {
+      stop: function () { stopped = true; clearTimeout(helloTimer); clearInterval(pollTimer); if (es) try { es.close(); } catch (e) { /* ignore */ } },
+      mode: function () { return mode; },
+    };
+  }
+
+  var api = { liveFeed: liveFeed, derive: derive, describe: describe, mount: mount, scrollDelta: scrollDelta, openHttp: openHttp, formatRequest: formatRequest, formatResponse: formatResponse, toCurl: toCurl, modalHtml: modalHtml, LANES: LANES, lanesFor: lanesFor, headerHtml: headerHtml, ms: ms, OUTCOME: OUTCOME, KIND_NAME: KIND_NAME };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Flow = api;
 })(typeof window !== 'undefined' ? window : globalThis);

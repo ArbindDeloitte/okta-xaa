@@ -74,7 +74,8 @@ function emit(sid: string, event: string, payload: unknown) {
 export function subscribe(res: Response, sid: string, all: boolean) {
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
   res.flushHeaders();
-  res.write('retry: 3000\n\n');
+  // `hello` lets the page tell a working stream from one a proxy is holding back (it then falls back to polling)
+  res.write('retry: 3000\n\nevent: hello\ndata: {}\n\n');
   const client: Client = { res, sid, all };
   clients.add(client);
   const beat = setInterval(() => res.write(': ping\n\n'), 20_000);
@@ -125,8 +126,9 @@ export function finishRun(run: StoredRun, patch: { grantedScope?: string; reply?
 
 export type RunSummary = Pick<Run, 'id' | 'kind' | 'startedAt' | 'ms' | 'user' | 'profile' | 'message' | 'outcome' | 'grantedScope'> & { hops: number; blockedTools: string[] };
 
-export const listRuns = (): RunSummary[] =>
-  [...runs].reverse().map((r) => ({
+/** `sid` limits the list to one browser session's runs (the main page); without it, every run (the /view page). */
+export const listRuns = (sid?: string): RunSummary[] =>
+  [...runs].reverse().filter((r) => sid === undefined || r.sid === sid).map((r) => ({
     id: r.id, kind: r.kind, startedAt: r.startedAt, ms: r.ms, user: r.user, profile: r.profile, message: r.message, outcome: r.outcome,
     grantedScope: r.grantedScope,
     hops: r.hops.length,

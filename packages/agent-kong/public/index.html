@@ -958,18 +958,21 @@ function initFlow() {
   let run = null;
   const draw = () => { empty.style.display = run ? 'none' : ''; view.show(run); };
 
-  const es = new EventSource('/api/runs/stream');
-  es.addEventListener('run', (e) => { run = JSON.parse(e.data); sub.textContent = 'Live'; draw(); });
-  es.addEventListener('hop', (e) => {
-    const m = JSON.parse(e.data);
-    if (run && run.id === m.runId) { run.hops.push(m.hop); draw(); }
-    // a tool call just completed: update the tally (it is derived on the server from the stored calls)
-    if (m.hop.kind === 'mcp' && m.hop.info && m.hop.info['JSON-RPC method'] === 'tools/call') refreshTally();
+  // Server-Sent Events, with a polling fallback for networks that hold the stream back (see Flow.liveFeed in flow.js).
+  Flow.liveFeed({
+    streamUrl: '/api/runs/stream',
+    listUrl: '/api/runs?mine=1',
+    runUrl: (id) => '/api/runs/' + id,
+    onStatus: (s) => { sub.textContent = s === 'reconnecting' ? 'Reconnecting…' : s === 'polling' ? 'Live (polling)' : 'Live'; },
+    onRun: (r) => { run = r; sub.textContent = sub.textContent.indexOf('polling') >= 0 ? 'Live (polling)' : 'Live'; draw(); refreshTally(); },
+    onHop: (runId, hop) => {
+      if (run && run.id === runId) { run.hops.push(hop); draw(); }
+      // a tool call just completed: update the tally (it is derived on the server from the stored calls)
+      if (hop.kind === 'mcp' && hop.info && hop.info['JSON-RPC method'] === 'tools/call') refreshTally();
+    },
+    onEnd: (r) => { run = r; sub.textContent = 'Last call finished'; draw(); refreshTally(); refreshTokens(); },
+    onCleared: () => { run = null; draw(); refreshTally(); },
   });
-  es.addEventListener('end', (e) => { run = JSON.parse(e.data); sub.textContent = 'Last call finished'; draw(); refreshTokens(); });
-  es.addEventListener('cleared', () => { run = null; draw(); refreshTally(); });
-  es.onerror = () => { sub.textContent = 'Reconnecting…'; };
-  es.onopen = () => { if (sub.textContent === 'Reconnecting…') sub.textContent = 'Live'; };
 }
 
 function renderRoute(url) {

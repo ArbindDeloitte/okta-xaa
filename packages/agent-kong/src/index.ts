@@ -357,7 +357,8 @@ app.post('/api/preflight', requireLogin, async (req, res) => {
 // ---- call history: live stream + stored runs (in memory, signed-in users only) ------------------
 // /api/runs/stream?all=1 streams every session's runs (used by /view); without all=1 only this session's.
 app.get('/api/runs/stream', requireLogin, (req, res) => subscribe(res, req.sessionID, req.query.all === '1'));
-app.get('/api/runs', requireLogin, (_req, res) => res.json({ runs: listRuns() }));
+// ?mine=1 = only this session's runs (the main page's polling fallback when a proxy holds the stream back)
+app.get('/api/runs', requireLogin, (req, res) => res.json({ runs: listRuns(req.query.mine === '1' ? req.sessionID : undefined) }));
 // Running tally of this session's tool calls through Kong (made / allowed / blocked / failed); the counter can be restarted.
 app.get('/api/tally', requireLogin, (req, res) => res.json(tally(req.sessionID, req.session.tallySince ?? 0)));
 app.post('/api/tally/reset', requireLogin, (req, res) => {

@@ -162,33 +162,39 @@ async function load() {
 }
 
 function live() {
-  const es = new EventSource('/api/runs/stream?all=1');
-  es.onopen = () => { $('live').textContent = 'live'; $('live').classList.add('on'); };
-  es.onerror = () => { $('live').textContent = 'reconnecting…'; $('live').classList.remove('on'); };
-  es.addEventListener('run', e => {
-    const r = JSON.parse(e.data);
-    full.set(r.id, r);
-    summaries.set(r.id, summarize(r));
-    renderList();
-    if ($('follow').checked) select(r.id);
+  // Server-Sent Events, with a polling fallback for networks that hold the stream back (see Flow.liveFeed in flow.js).
+  Flow.liveFeed({
+    streamUrl: '/api/runs/stream?all=1',
+    listUrl: '/api/runs',
+    runUrl: id => '/api/runs/' + id,
+    onStatus: s => {
+      $('live').textContent = s === 'live' ? 'live' : s === 'polling' ? 'live · polling' : 'reconnecting…';
+      $('live').classList.toggle('on', s !== 'reconnecting');
+    },
+    onRun: r => {
+      const isNew = !summaries.has(r.id);
+      full.set(r.id, r);
+      summaries.set(r.id, summarize(r));
+      renderList();
+      if (isNew ? $('follow').checked : selected === r.id) select(r.id);
+    },
+    onHop: (runId, hop) => {
+      const r = full.get(runId);
+      if (!r) return;
+      r.hops.push(hop);
+      summaries.set(r.id, summarize(r));
+      renderList();
+      if (selected === r.id) showDetail(r);
+    },
+    onEnd: r => {
+      const isNew = !summaries.has(r.id);
+      full.set(r.id, r);
+      summaries.set(r.id, summarize(r));
+      renderList();
+      if (selected === r.id || (isNew && $('follow').checked)) select(r.id);
+    },
+    onCleared: () => { full.clear(); selected = null; load(); },
   });
-  es.addEventListener('hop', e => {
-    const m = JSON.parse(e.data);
-    const r = full.get(m.runId);
-    if (!r) return;
-    r.hops.push(m.hop);
-    summaries.set(r.id, summarize(r));
-    renderList();
-    if (selected === r.id) showDetail(r);
-  });
-  es.addEventListener('end', e => {
-    const r = JSON.parse(e.data);
-    full.set(r.id, r);
-    summaries.set(r.id, summarize(r));
-    renderList();
-    if (selected === r.id) showDetail(r);
-  });
-  es.addEventListener('cleared', () => { full.clear(); selected = null; load(); });
 }
 
 $('list').addEventListener('click', e => {
